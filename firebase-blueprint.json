@@ -1,0 +1,279 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Core authenticated user profile with strictly isolated administrative metadata.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "displayName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "preferredLang": { "type": "string", "enum": ["bn", "en"] },
+        "division": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "preferredLang", "createdAt", "updatedAt"]
+    },
+    "UserPrivateInfo": {
+      "title": "UserPrivateInfo",
+      "description": "Strictly isolated PII for an authenticated citizen or staff user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "minLength": 5, "maxLength": 150 },
+        "phone": { "type": "string", "minLength": 6, "maxLength": 24 },
+        "demoNidRef": { "type": "string", "minLength": 4, "maxLength": 32 },
+        "address": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "updatedAt"]
+    },
+    "RoleAssignment": {
+      "title": "RoleAssignment",
+      "description": "Trusted RBAC role assignment managed exclusively by Central Admins.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "role": { "type": "string", "enum": ["citizen", "office_staff", "researcher", "central_admin"] },
+        "officeId": { "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assignedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "role", "assignedBy", "updatedAt"]
+    },
+    "DssOffice": {
+      "title": "DssOffice",
+      "description": "Demonstration DSS regional, district, or upazila office directory record.",
+      "type": "object",
+      "properties": {
+        "officeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "nameBn": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "nameEn": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "level": { "type": "string", "enum": ["headquarters", "division", "district", "upazila"] },
+        "division": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "demoPhone": { "type": "string", "minLength": 5, "maxLength": 32 },
+        "demoEmail": { "type": "string", "minLength": 5, "maxLength": 120 },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["officeId", "nameBn", "nameEn", "level", "division", "district", "isActive"]
+    },
+    "DssService": {
+      "title": "DssService",
+      "description": "Demonstration social service or allowance program definition.",
+      "type": "object",
+      "properties": {
+        "serviceId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleBn": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "titleEn": { "type": "string", "minLength": 2, "maxLength": 140 },
+        "category": { "type": "string", "enum": ["allowance", "disability", "child_welfare", "training", "rehabilitation"] },
+        "summaryBn": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "summaryEn": { "type": "string", "minLength": 4, "maxLength": 400 },
+        "eligibilityBn": { "type": "string", "maxLength": 400 },
+        "eligibilityEn": { "type": "string", "maxLength": 400 },
+        "isOnlineEnabled": { "type": "boolean" }
+      },
+      "required": ["serviceId", "titleBn", "titleEn", "category", "summaryBn", "summaryEn", "isOnlineEnabled"]
+    },
+    "ServiceApplication": {
+      "title": "ServiceApplication",
+      "description": "Citizen social service application record.",
+      "type": "object",
+      "properties": {
+        "applicationId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "trackingCode": { "type": "string", "minLength": 6, "maxLength": 32, "pattern": "^[A-Z0-9\\-]+$" },
+        "applicantUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serviceId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicantName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "division": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "district": { "type": "string", "minLength": 2, "maxLength": 60 },
+        "status": { "type": "string", "enum": ["submitted", "under_review", "approved", "rejected"] },
+        "remarks": { "type": "string", "maxLength": 300 },
+        "formDetails": { "type": "object" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["applicationId", "trackingCode", "applicantUid", "serviceId", "officeId", "applicantName", "division", "district", "status", "createdAt", "updatedAt"]
+    },
+    "BeneficiaryRecord": {
+      "title": "BeneficiaryRecord",
+      "description": "Demonstration social allowance beneficiary record.",
+      "type": "object",
+      "properties": {
+        "beneficiaryId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "serviceId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "status": { "type": "string", "enum": ["active", "suspended", "completed"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["beneficiaryId", "ownerUid", "serviceId", "officeId", "status", "updatedAt"]
+    },
+    "PublicNotice": {
+      "title": "PublicNotice",
+      "description": "Demonstration notice or public announcement.",
+      "type": "object",
+      "properties": {
+        "noticeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "titleBn": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "titleEn": { "type": "string", "minLength": 3, "maxLength": 180 },
+        "summaryBn": { "type": "string", "maxLength": 600 },
+        "summaryEn": { "type": "string", "maxLength": 600 },
+        "category": { "type": "string", "enum": ["circular", "announcement", "emergency", "event"] },
+        "priority": { "type": "string", "enum": ["normal", "highlight", "urgent"] },
+        "published": { "type": "boolean" },
+        "publishedDate": { "type": "string", "minLength": 8, "maxLength": 32 },
+        "authorUid": { "type": "string", "minLength": 1, "maxLength": 128 }
+      },
+      "required": ["noticeId", "titleBn", "titleEn", "category", "priority", "published", "publishedDate", "authorUid"]
+    },
+    "CitizenComplaint": {
+      "title": "CitizenComplaint",
+      "description": "Citizen service grievance or feedback submission.",
+      "type": "object",
+      "properties": {
+        "complaintId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "citizenUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "officeId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subject": { "type": "string", "minLength": 3, "maxLength": 140 },
+        "description": { "type": "string", "minLength": 10, "maxLength": 1000 },
+        "status": { "type": "string", "enum": ["open", "in_progress", "resolved"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["complaintId", "citizenUid", "officeId", "subject", "description", "status", "createdAt", "updatedAt"]
+    },
+    "CitizenDocument": {
+      "title": "CitizenDocument",
+      "description": "Metadata reference for citizen uploaded documents (no base64 blobs).",
+      "type": "object",
+      "properties": {
+        "documentId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "applicationId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "docType": { "type": "string", "enum": ["nid_copy", "birth_cert", "income_cert", "medical_cert", "photo"] },
+        "fileName": { "type": "string", "minLength": 3, "maxLength": 120 },
+        "verifiedStatus": { "type": "string", "enum": ["pending", "verified", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["documentId", "ownerUid", "applicationId", "docType", "fileName", "verifiedStatus", "createdAt"]
+    },
+    "StatisticsSummary": {
+      "title": "StatisticsSummary",
+      "description": "Aggregated non-PII demonstration statistics for division/district analytics.",
+      "type": "object",
+      "properties": {
+        "statId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "scope": { "type": "string", "enum": ["national", "division", "district"] },
+        "regionNameBn": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "regionNameEn": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "totalApplications": { "type": "number" },
+        "activeBeneficiaries": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["statId", "scope", "regionNameBn", "regionNameEn", "totalApplications", "activeBeneficiaries", "updatedAt"]
+    },
+    "AuditLogEntry": {
+      "title": "AuditLogEntry",
+      "description": "Immutable operational and security audit event log.",
+      "type": "object",
+      "properties": {
+        "logId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "action": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "targetCollection": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "targetId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["logId", "actorUid", "action", "targetCollection", "targetId", "createdAt"]
+    },
+    "PlatformSetting": {
+      "title": "PlatformSetting",
+      "description": "Platform configuration parameters (split public vs admin settings).",
+      "type": "object",
+      "properties": {
+        "settingId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "isPublic": { "type": "boolean" },
+        "maintenanceMode": { "type": "boolean" },
+        "defaultLang": { "type": "string", "enum": ["bn", "en"] },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["settingId", "isPublic", "maintenanceMode", "defaultLang", "updatedAt"]
+    },
+    "SiteContent": {
+      "title": "SiteContent",
+      "description": "Admin-controlled public website copy, contact details, media URLs, and section configurations.",
+      "type": "object",
+      "properties": {
+        "docId": { "type": "string", "minLength": 2, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "contact": { "type": "object" },
+        "bn": { "type": "object" },
+        "en": { "type": "object" },
+        "media": { "type": "object" },
+        "updatedBy": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["docId", "contact", "bn", "en", "updatedBy", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Authenticated user basic profile (owner or admin read only)."
+    },
+    "/users/{userId}/private/{docId}": {
+      "schema": { "$ref": "#/entities/UserPrivateInfo" },
+      "description": "Isolated PII subcollection for user email, phone, and address."
+    },
+    "/roles/{userId}": {
+      "schema": { "$ref": "#/entities/RoleAssignment" },
+      "description": "RBAC role assignment per user UID."
+    },
+    "/offices/{officeId}": {
+      "schema": { "$ref": "#/entities/DssOffice" },
+      "description": "Demonstration office directory."
+    },
+    "/services/{serviceId}": {
+      "schema": { "$ref": "#/entities/DssService" },
+      "description": "Social service and allowance program definitions."
+    },
+    "/applications/{applicationId}": {
+      "schema": { "$ref": "#/entities/ServiceApplication" },
+      "description": "Citizen service applications."
+    },
+    "/beneficiaries/{beneficiaryId}": {
+      "schema": { "$ref": "#/entities/BeneficiaryRecord" },
+      "description": "Demonstration beneficiary records."
+    },
+    "/notices/{noticeId}": {
+      "schema": { "$ref": "#/entities/PublicNotice" },
+      "description": "Public notices and announcements."
+    },
+    "/complaints/{complaintId}": {
+      "schema": { "$ref": "#/entities/CitizenComplaint" },
+      "description": "Citizen complaints and grievance tracking."
+    },
+    "/documents/{documentId}": {
+      "schema": { "$ref": "#/entities/CitizenDocument" },
+      "description": "Document metadata linked to applications."
+    },
+    "/statistics/{statId}": {
+      "schema": { "$ref": "#/entities/StatisticsSummary" },
+      "description": "Aggregated non-PII national, division, and district demonstration statistics."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLogEntry" },
+      "description": "Immutable security and operational audit trail."
+    },
+    "/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/PlatformSetting" },
+      "description": "Platform configuration settings."
+    },
+    "/siteContent/{docId}": {
+      "schema": { "$ref": "#/entities/SiteContent" },
+      "description": "Admin-editable website texts, phone, email, and section content."
+    }
+  }
+}

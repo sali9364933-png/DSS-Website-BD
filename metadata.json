@@ -1,0 +1,6 @@
+{
+  "name": "DSS Digital Platform",
+  "description": "Independent digital transformation proposal and demonstration platform for the Department of Social Services (DSS), Bangladesh — Social Services for Everyone. Developed by SAFIX Digital Agency.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,597 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connectivity probe document (non-PII, read-only)
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+    }
+
+    // ---------------------------------------------------------
+    // Global Hardened Primitives
+    // ---------------------------------------------------------
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function hasRoleDoc() {
+      return exists(/databases/$(database)/documents/roles/$(request.auth.uid));
+    }
+
+    function getRoleData() {
+      return get(/databases/$(database)/documents/roles/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'safix532@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (hasRoleDoc() && getRoleData().role == 'central_admin')
+      );
+    }
+
+    function isOfficeStaff() {
+      return isVerified() && hasRoleDoc() && getRoleData().role == 'office_staff';
+    }
+
+    function isOfficeStaffFor(officeId) {
+      return isOfficeStaff() && getRoleData().keys().hasAny(['officeId']) && getRoleData().officeId == officeId;
+    }
+
+    function isResearcher() {
+      return isVerified() && hasRoleDoc() && getRoleData().role == 'researcher';
+    }
+
+    function isNonEmptyString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // ---------------------------------------------------------
+    // Validation Blueprints (Mirroring firebase-blueprint.json)
+    // ---------------------------------------------------------
+    function isValidUserAccount(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'preferredLang', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'preferredLang', 'division', 'district', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isNonEmptyString(data.displayName, 2, 100)
+        && data.preferredLang in ['bn', 'en']
+        && (!data.keys().hasAny(['division']) || isNonEmptyString(data.division, 2, 60))
+        && (!data.keys().hasAny(['district']) || isNonEmptyString(data.district, 2, 60))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUserPrivateInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'phone', 'demoNidRef', 'address', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isNonEmptyString(data.email, 5, 150)
+        && (!data.keys().hasAny(['phone']) || isNonEmptyString(data.phone, 6, 24))
+        && (!data.keys().hasAny(['demoNidRef']) || isNonEmptyString(data.demoNidRef, 4, 32))
+        && (!data.keys().hasAny(['address']) || isNonEmptyString(data.address, 2, 240))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRoleAssignment(data, userId) {
+      return data.keys().hasAll(['uid', 'role', 'assignedBy', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'role', 'officeId', 'assignedBy', 'updatedAt'])
+        && data.uid == userId
+        && isValidId(data.uid)
+        && data.role in ['citizen', 'office_staff', 'researcher', 'central_admin']
+        && (!data.keys().hasAny(['officeId']) || isValidId(data.officeId))
+        && isNonEmptyString(data.assignedBy, 1, 128)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidDssOffice(data, officeId) {
+      return data.keys().hasAll(['officeId', 'nameBn', 'nameEn', 'level', 'division', 'district', 'isActive'])
+        && data.keys().hasOnly(['officeId', 'nameBn', 'nameEn', 'level', 'division', 'district', 'demoPhone', 'demoEmail', 'isActive'])
+        && data.officeId == officeId
+        && isValidId(data.officeId)
+        && isNonEmptyString(data.nameBn, 2, 140)
+        && isNonEmptyString(data.nameEn, 2, 140)
+        && data.level in ['headquarters', 'division', 'district', 'upazila']
+        && isNonEmptyString(data.division, 2, 60)
+        && isNonEmptyString(data.district, 2, 60)
+        && (!data.keys().hasAny(['demoPhone']) || isNonEmptyString(data.demoPhone, 5, 32))
+        && (!data.keys().hasAny(['demoEmail']) || isNonEmptyString(data.demoEmail, 5, 120))
+        && data.isActive is bool;
+    }
+
+    function isValidDssService(data, serviceId) {
+      return data.keys().hasAll(['serviceId', 'titleBn', 'titleEn', 'category', 'summaryBn', 'summaryEn', 'isOnlineEnabled'])
+        && data.keys().hasOnly(['serviceId', 'titleBn', 'titleEn', 'category', 'summaryBn', 'summaryEn', 'eligibilityBn', 'eligibilityEn', 'isOnlineEnabled'])
+        && data.serviceId == serviceId
+        && isValidId(data.serviceId)
+        && isNonEmptyString(data.titleBn, 2, 140)
+        && isNonEmptyString(data.titleEn, 2, 140)
+        && data.category in ['allowance', 'disability', 'child_welfare', 'training', 'rehabilitation']
+        && isNonEmptyString(data.summaryBn, 4, 400)
+        && isNonEmptyString(data.summaryEn, 4, 400)
+        && (!data.keys().hasAny(['eligibilityBn']) || (data.eligibilityBn is string && data.eligibilityBn.size() <= 400))
+        && (!data.keys().hasAny(['eligibilityEn']) || (data.eligibilityEn is string && data.eligibilityEn.size() <= 400))
+        && data.isOnlineEnabled is bool;
+    }
+
+    function isValidApplicationFormDetails(fd) {
+      return fd is map
+        && fd.keys().hasAll([
+          'fatherName', 'motherName', 'dateOfBirth', 'gender', 'religion', 'maritalStatus',
+          'identityType', 'nidOrBirthReg', 'mobileNumber', 'upazilaThana', 'unionWard',
+          'villageHouse', 'sameAsPresent', 'permanentAddress', 'occupation', 'monthlyIncome',
+          'familyMembers', 'housingLandStatus', 'otherGovtAllowance', 'paymentMethod',
+          'accountNumber', 'declarationAccepted'
+        ])
+        && fd.keys().hasOnly([
+          'fatherName', 'motherName', 'spouseName', 'dateOfBirth', 'ageYears', 'gender',
+          'religion', 'maritalStatus', 'identityType', 'nidOrBirthReg', 'mobileNumber',
+          'email', 'nomineeName', 'nomineeRelation', 'upazilaThana', 'unionWard',
+          'villageHouse', 'postOfficeCode', 'sameAsPresent', 'permanentAddress',
+          'occupation', 'monthlyIncome', 'familyMembers', 'housingLandStatus',
+          'otherGovtAllowance', 'disabilityCardNo', 'paymentMethod', 'accountNumber',
+          'bankNameBranch', 'nidDocName', 'photoDocName', 'supportingDocName',
+          'declarationAccepted'
+        ])
+        && isNonEmptyString(fd.fatherName, 2, 100)
+        && isNonEmptyString(fd.motherName, 2, 100)
+        && (!fd.keys().hasAny(['spouseName']) || (fd.spouseName is string && fd.spouseName.size() <= 100))
+        && isNonEmptyString(fd.dateOfBirth, 8, 16)
+        && (!fd.keys().hasAny(['ageYears']) || (fd.ageYears is number && fd.ageYears >= 0 && fd.ageYears <= 130))
+        && fd.gender in ['male', 'female', 'other']
+        && fd.religion in ['islam', 'hindu', 'buddhist', 'christian', 'other']
+        && fd.maritalStatus in ['unmarried', 'married', 'widowed', 'divorced', 'destitute']
+        && fd.identityType in ['nid', 'birth_reg']
+        && isNonEmptyString(fd.nidOrBirthReg, 10, 20)
+        && fd.nidOrBirthReg.matches('^[0-9]{10,20}$')
+        && isNonEmptyString(fd.mobileNumber, 11, 16)
+        && (!fd.keys().hasAny(['email']) || (fd.email is string && fd.email.size() <= 150))
+        && (!fd.keys().hasAny(['nomineeName']) || (fd.nomineeName is string && fd.nomineeName.size() <= 100))
+        && (!fd.keys().hasAny(['nomineeRelation']) || (fd.nomineeRelation is string && fd.nomineeRelation.size() <= 60))
+        && isNonEmptyString(fd.upazilaThana, 2, 80)
+        && isNonEmptyString(fd.unionWard, 1, 80)
+        && isNonEmptyString(fd.villageHouse, 2, 160)
+        && (!fd.keys().hasAny(['postOfficeCode']) || (fd.postOfficeCode is string && fd.postOfficeCode.size() <= 20))
+        && fd.sameAsPresent is bool
+        && isNonEmptyString(fd.permanentAddress, 2, 240)
+        && isNonEmptyString(fd.occupation, 2, 80)
+        && fd.monthlyIncome is number && fd.monthlyIncome >= 0 && fd.monthlyIncome <= 10000000
+        && fd.familyMembers is number && fd.familyMembers >= 1 && fd.familyMembers <= 50
+        && fd.housingLandStatus in ['own', 'rented', 'khas', 'landless']
+        && fd.otherGovtAllowance is bool
+        && (!fd.keys().hasAny(['disabilityCardNo']) || (fd.disabilityCardNo is string && fd.disabilityCardNo.size() <= 40))
+        && fd.paymentMethod in ['bkash', 'nagad', 'rocket', 'upay', 'bank']
+        && isNonEmptyString(fd.accountNumber, 5, 40)
+        && (!fd.keys().hasAny(['bankNameBranch']) || (fd.bankNameBranch is string && fd.bankNameBranch.size() <= 120))
+        && (!fd.keys().hasAny(['nidDocName']) || (fd.nidDocName is string && fd.nidDocName.size() <= 120))
+        && (!fd.keys().hasAny(['photoDocName']) || (fd.photoDocName is string && fd.photoDocName.size() <= 120))
+        && (!fd.keys().hasAny(['supportingDocName']) || (fd.supportingDocName is string && fd.supportingDocName.size() <= 120))
+        && fd.declarationAccepted == true;
+    }
+
+    function isValidServiceApplication(data, applicationId) {
+      return data.keys().hasAll(['applicationId', 'trackingCode', 'applicantUid', 'serviceId', 'officeId', 'applicantName', 'division', 'district', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['applicationId', 'trackingCode', 'applicantUid', 'serviceId', 'officeId', 'applicantName', 'division', 'district', 'status', 'remarks', 'formDetails', 'createdAt', 'updatedAt'])
+        && data.applicationId == applicationId
+        && isValidId(data.applicationId)
+        && isNonEmptyString(data.trackingCode, 6, 32)
+        && data.trackingCode.matches('^[A-Z0-9\\-]+$')
+        && isValidId(data.applicantUid)
+        && isValidId(data.serviceId)
+        && isValidId(data.officeId)
+        && isNonEmptyString(data.applicantName, 2, 100)
+        && isNonEmptyString(data.division, 2, 60)
+        && isNonEmptyString(data.district, 2, 60)
+        && data.status in ['submitted', 'under_review', 'approved', 'rejected']
+        && (!data.keys().hasAny(['remarks']) || (data.remarks is string && data.remarks.size() <= 300))
+        && (!data.keys().hasAny(['formDetails']) || isValidApplicationFormDetails(data.formDetails))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBeneficiaryRecord(data, beneficiaryId) {
+      return data.keys().hasAll(['beneficiaryId', 'ownerUid', 'serviceId', 'officeId', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['beneficiaryId', 'ownerUid', 'serviceId', 'officeId', 'status', 'updatedAt'])
+        && data.beneficiaryId == beneficiaryId
+        && isValidId(data.beneficiaryId)
+        && isValidId(data.ownerUid)
+        && isValidId(data.serviceId)
+        && isValidId(data.officeId)
+        && data.status in ['active', 'suspended', 'completed']
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicNotice(data, noticeId) {
+      return data.keys().hasAll(['noticeId', 'titleBn', 'titleEn', 'category', 'priority', 'published', 'publishedDate', 'authorUid'])
+        && data.keys().hasOnly(['noticeId', 'titleBn', 'titleEn', 'summaryBn', 'summaryEn', 'category', 'priority', 'published', 'publishedDate', 'authorUid'])
+        && data.noticeId == noticeId
+        && isValidId(data.noticeId)
+        && isNonEmptyString(data.titleBn, 3, 180)
+        && isNonEmptyString(data.titleEn, 3, 180)
+        && (!data.keys().hasAny(['summaryBn']) || (data.summaryBn is string && data.summaryBn.size() <= 600))
+        && (!data.keys().hasAny(['summaryEn']) || (data.summaryEn is string && data.summaryEn.size() <= 600))
+        && data.category in ['circular', 'announcement', 'emergency', 'event']
+        && data.priority in ['normal', 'highlight', 'urgent']
+        && data.published is bool
+        && isNonEmptyString(data.publishedDate, 8, 32)
+        && isValidId(data.authorUid);
+    }
+
+    function isValidCitizenComplaint(data, complaintId) {
+      return data.keys().hasAll(['complaintId', 'citizenUid', 'officeId', 'subject', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['complaintId', 'citizenUid', 'officeId', 'subject', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.complaintId == complaintId
+        && isValidId(data.complaintId)
+        && isValidId(data.citizenUid)
+        && isValidId(data.officeId)
+        && isNonEmptyString(data.subject, 3, 140)
+        && isNonEmptyString(data.description, 10, 1000)
+        && data.status in ['open', 'in_progress', 'resolved']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCitizenDocument(data, documentId) {
+      return data.keys().hasAll(['documentId', 'ownerUid', 'applicationId', 'docType', 'fileName', 'verifiedStatus', 'createdAt'])
+        && data.keys().hasOnly(['documentId', 'ownerUid', 'applicationId', 'docType', 'fileName', 'verifiedStatus', 'createdAt'])
+        && data.documentId == documentId
+        && isValidId(data.documentId)
+        && isValidId(data.ownerUid)
+        && isValidId(data.applicationId)
+        && data.docType in ['nid_copy', 'birth_cert', 'income_cert', 'medical_cert', 'photo']
+        && isNonEmptyString(data.fileName, 3, 120)
+        && data.verifiedStatus in ['pending', 'verified', 'rejected']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStatisticsSummary(data, statId) {
+      return data.keys().hasAll(['statId', 'scope', 'regionNameBn', 'regionNameEn', 'totalApplications', 'activeBeneficiaries', 'updatedAt'])
+        && data.keys().hasOnly(['statId', 'scope', 'regionNameBn', 'regionNameEn', 'totalApplications', 'activeBeneficiaries', 'updatedAt'])
+        && data.statId == statId
+        && isValidId(data.statId)
+        && data.scope in ['national', 'division', 'district']
+        && isNonEmptyString(data.regionNameBn, 2, 80)
+        && isNonEmptyString(data.regionNameEn, 2, 80)
+        && data.totalApplications is number && data.totalApplications >= 0
+        && data.activeBeneficiaries is number && data.activeBeneficiaries >= 0
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['logId', 'actorUid', 'action', 'targetCollection', 'targetId', 'createdAt'])
+        && data.keys().hasOnly(['logId', 'actorUid', 'action', 'targetCollection', 'targetId', 'createdAt'])
+        && data.logId == logId
+        && isValidId(data.logId)
+        && data.actorUid == request.auth.uid
+        && isNonEmptyString(data.action, 2, 80)
+        && isNonEmptyString(data.targetCollection, 2, 64)
+        && isNonEmptyString(data.targetId, 1, 128)
+        && data.createdAt == request.time;
+    }
+
+    function isValidPlatformSetting(data, settingId) {
+      return data.keys().hasAll(['settingId', 'isPublic', 'maintenanceMode', 'defaultLang', 'updatedAt'])
+        && data.keys().hasOnly(['settingId', 'isPublic', 'maintenanceMode', 'defaultLang', 'updatedAt'])
+        && data.settingId == settingId
+        && isValidId(data.settingId)
+        && data.isPublic is bool
+        && data.maintenanceMode is bool
+        && data.defaultLang in ['bn', 'en']
+        && data.updatedAt is timestamp;
+    }
+
+    // ---------------------------------------------------------
+    // Collection Match Blocks
+    // ---------------------------------------------------------
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(userId) && isOwner(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified() && isValidId(userId)
+        && isValidUserAccount(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLang', 'division', 'district', 'updatedAt']))
+        );
+      allow delete: if isAdmin() && isValidId(userId);
+
+      match /private/{docId} {
+        allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
+        allow list: if false;
+        allow create: if isVerified() && isValidId(userId) && isValidId(docId)
+          && isOwner(userId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().updatedAt == request.time;
+        allow update: if isVerified() && isValidId(userId) && isValidId(docId)
+          && isValidUserPrivateInfo(incoming(), userId)
+          && incoming().uid == existing().uid
+          && incoming().updatedAt == request.time
+          && (
+            isAdmin() ||
+            (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'demoNidRef', 'address', 'updatedAt']))
+          );
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+      }
+    }
+
+    match /roles/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() && isValidId(userId)
+        && isValidRoleAssignment(incoming(), userId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(userId)
+        && isValidRoleAssignment(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officeId', 'assignedBy', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /admins/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isAdmin();
+      allow create, update, delete: if isAdmin() && isValidId(userId);
+    }
+
+    match /offices/{officeId} {
+      allow get: if isValidId(officeId) && (existing().isActive == true || isAdmin());
+      allow list: if resource.data.isActive == true || isAdmin();
+      allow create: if isAdmin() && isValidId(officeId) && isValidDssOffice(incoming(), officeId);
+      allow update: if isAdmin() && isValidId(officeId)
+        && isValidDssOffice(incoming(), officeId)
+        && incoming().officeId == existing().officeId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['nameBn', 'nameEn', 'level', 'division', 'district', 'demoPhone', 'demoEmail', 'isActive']);
+      allow delete: if isAdmin() && isValidId(officeId);
+    }
+
+    match /services/{serviceId} {
+      allow get: if isValidId(serviceId);
+      allow list: if resource.data.isOnlineEnabled == true || resource.data.isOnlineEnabled == false;
+      allow create: if isAdmin() && isValidId(serviceId) && isValidDssService(incoming(), serviceId);
+      allow update: if isAdmin() && isValidId(serviceId)
+        && isValidDssService(incoming(), serviceId)
+        && incoming().serviceId == existing().serviceId
+        && incoming().diff(existing()).affectedKeys().hasOnly(['titleBn', 'titleEn', 'category', 'summaryBn', 'summaryEn', 'eligibilityBn', 'eligibilityEn', 'isOnlineEnabled']);
+      allow delete: if isAdmin() && isValidId(serviceId);
+    }
+
+    match /applications/{applicationId} {
+      allow get: if isValidId(applicationId) && isSignedIn() && (
+        existing().applicantUid == request.auth.uid ||
+        isOfficeStaffFor(existing().officeId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.applicantUid == request.auth.uid ||
+        (isOfficeStaff() && resource.data.officeId == getRoleData().officeId) ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(applicationId)
+        && isValidServiceApplication(incoming(), applicationId)
+        && incoming().applicantUid == request.auth.uid
+        && incoming().status == 'submitted'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/services/$(incoming().serviceId))
+        && exists(/databases/$(database)/documents/offices/$(incoming().officeId));
+      allow update: if isVerified() && isValidId(applicationId)
+        && isValidServiceApplication(incoming(), applicationId)
+        && incoming().applicationId == existing().applicationId
+        && incoming().applicantUid == existing().applicantUid
+        && incoming().trackingCode == existing().trackingCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            !(existing().status in ['approved', 'rejected']) && (
+              (
+                existing().applicantUid == request.auth.uid &&
+                existing().status == 'submitted' &&
+                incoming().status == 'submitted' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['remarks', 'updatedAt'])
+              ) ||
+              (
+                isOfficeStaffFor(existing().officeId) &&
+                incoming().status in ['under_review', 'approved', 'rejected'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'remarks', 'updatedAt'])
+              )
+            )
+          )
+        );
+      allow delete: if isAdmin() && isValidId(applicationId);
+    }
+
+    match /beneficiaries/{beneficiaryId} {
+      allow get: if isValidId(beneficiaryId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isOfficeStaffFor(existing().officeId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        (isOfficeStaff() && resource.data.officeId == getRoleData().officeId) ||
+        isAdmin()
+      );
+      allow create: if isAdmin() && isValidId(beneficiaryId)
+        && isValidBeneficiaryRecord(incoming(), beneficiaryId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(beneficiaryId)
+        && isValidBeneficiaryRecord(incoming(), beneficiaryId)
+        && incoming().beneficiaryId == existing().beneficiaryId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'officeId', 'serviceId', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(beneficiaryId);
+    }
+
+    match /notices/{noticeId} {
+      allow get: if isValidId(noticeId) && (existing().published == true || isAdmin() || isOfficeStaff());
+      allow list: if resource.data.published == true || isAdmin() || isOfficeStaff();
+      allow create: if (isAdmin() || isOfficeStaff()) && isValidId(noticeId)
+        && isValidPublicNotice(incoming(), noticeId)
+        && incoming().authorUid == request.auth.uid;
+      allow update: if (isAdmin() || (isOfficeStaff() && existing().authorUid == request.auth.uid))
+        && isValidId(noticeId)
+        && isValidPublicNotice(incoming(), noticeId)
+        && incoming().noticeId == existing().noticeId
+        && incoming().authorUid == existing().authorUid
+        && incoming().diff(existing()).affectedKeys().hasOnly(['titleBn', 'titleEn', 'summaryBn', 'summaryEn', 'category', 'priority', 'published', 'publishedDate']);
+      allow delete: if isAdmin() && isValidId(noticeId);
+    }
+
+    match /complaints/{complaintId} {
+      allow get: if isValidId(complaintId) && isSignedIn() && (
+        existing().citizenUid == request.auth.uid ||
+        isOfficeStaffFor(existing().officeId) ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.citizenUid == request.auth.uid ||
+        (isOfficeStaff() && resource.data.officeId == getRoleData().officeId) ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(complaintId)
+        && isValidCitizenComplaint(incoming(), complaintId)
+        && incoming().citizenUid == request.auth.uid
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/offices/$(incoming().officeId));
+      allow update: if isVerified() && isValidId(complaintId)
+        && isValidCitizenComplaint(incoming(), complaintId)
+        && incoming().complaintId == existing().complaintId
+        && incoming().citizenUid == existing().citizenUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().status != 'resolved' &&
+            isOfficeStaffFor(existing().officeId) &&
+            incoming().status in ['in_progress', 'resolved'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(complaintId);
+    }
+
+    match /documents/{documentId} {
+      allow get: if isValidId(documentId) && isSignedIn() && (
+        existing().ownerUid == request.auth.uid ||
+        isOfficeStaff() ||
+        isAdmin()
+      );
+      allow list: if isSignedIn() && (
+        resource.data.ownerUid == request.auth.uid ||
+        isOfficeStaff() ||
+        isAdmin()
+      );
+      allow create: if isVerified() && isValidId(documentId)
+        && isValidCitizenDocument(incoming(), documentId)
+        && incoming().ownerUid == request.auth.uid
+        && incoming().verifiedStatus == 'pending'
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/applications/$(incoming().applicationId));
+      allow update: if isVerified() && isValidId(documentId)
+        && isValidCitizenDocument(incoming(), documentId)
+        && incoming().documentId == existing().documentId
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().applicationId == existing().applicationId
+        && incoming().createdAt == existing().createdAt
+        && (isAdmin() || isOfficeStaff())
+        && incoming().diff(existing()).affectedKeys().hasOnly(['verifiedStatus']);
+      allow delete: if isAdmin() && isValidId(documentId);
+    }
+
+    match /statistics/{statId} {
+      allow get: if isValidId(statId);
+      allow list: if resource.data.scope in ['national', 'division', 'district'];
+      allow create: if (isAdmin() || isResearcher()) && isValidId(statId)
+        && isValidStatisticsSummary(incoming(), statId)
+        && incoming().updatedAt == request.time;
+      allow update: if (isAdmin() || isResearcher()) && isValidId(statId)
+        && isValidStatisticsSummary(incoming(), statId)
+        && incoming().statId == existing().statId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['totalApplications', 'activeBeneficiaries', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(statId);
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isAdmin() && isValidId(logId);
+      allow list: if isAdmin();
+      allow create: if isVerified() && isValidId(logId) && isValidAuditLog(incoming(), logId);
+      allow update, delete: if false;
+    }
+
+    match /settings/{settingId} {
+      allow get: if isValidId(settingId) && (existing().isPublic == true || isAdmin());
+      allow list: if resource.data.isPublic == true || isAdmin();
+      allow create: if isAdmin() && isValidId(settingId)
+        && isValidPlatformSetting(incoming(), settingId)
+        && incoming().updatedAt == request.time;
+      allow update: if isAdmin() && isValidId(settingId)
+        && isValidPlatformSetting(incoming(), settingId)
+        && incoming().settingId == existing().settingId
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['isPublic', 'maintenanceMode', 'defaultLang', 'updatedAt']);
+      allow delete: if isAdmin() && isValidId(settingId);
+    }
+
+    match /siteContent/{docId} {
+      allow get: if isValidId(docId) && (docId == 'main' || isAdmin());
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(docId)
+        && incoming().keys().hasAll(['docId', 'contact', 'bn', 'en', 'updatedBy', 'updatedAt'])
+        && incoming().keys().hasOnly(['docId', 'contact', 'bn', 'en', 'media', 'updatedBy', 'updatedAt'])
+        && incoming().docId == docId
+        && incoming().contact is map
+        && incoming().contact.keys().hasAll(['phone', 'email', 'addressBn', 'addressEn'])
+        && isNonEmptyString(incoming().contact.phone, 3, 40)
+        && isNonEmptyString(incoming().contact.email, 5, 150)
+        && isNonEmptyString(incoming().contact.addressBn, 2, 240)
+        && isNonEmptyString(incoming().contact.addressEn, 2, 240)
+        && incoming().bn is map
+        && incoming().en is map
+        && (!incoming().keys().hasAny(['media']) || incoming().media is map)
+        && isNonEmptyString(incoming().updatedBy, 1, 128)
+        && incoming().updatedAt == request.time;
+      allow delete: if isAdmin() && isValidId(docId);
+    }
+  }
+}
