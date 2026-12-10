@@ -2,14 +2,14 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 import { BarChart3, ArrowRight, Layers } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { DEMO_STATISTICS } from '../../data/demoData';
 import { DSS_ONGOING_PROGRAMS_2026 } from '../../data/ongoingPrograms2026';
 
 export function ResearchPage() {
-  const { lang, t } = useApp();
+  const { lang, t, statisticsList } = useApp();
 
-  const totalApps = DEMO_STATISTICS.reduce((acc, s) => acc + s.totalApplications, 0);
-  const totalBen = DEMO_STATISTICS.reduce((acc, s) => acc + s.activeBeneficiaries, 0);
+  const totalApps = statisticsList.reduce((acc, s) => acc + s.totalApplications, 0);
+  const totalBen = statisticsList.reduce((acc, s) => acc + s.activeBeneficiaries, 0);
+  const meanCoverage = totalApps > 0 ? Math.round((totalBen / totalApps) * 100) : 0;
 
   const safetyNetItems =
     DSS_ONGOING_PROGRAMS_2026.find((c) => c.id === 'social-security')?.items || [];
@@ -61,7 +61,7 @@ export function ResearchPage() {
             {lang === 'bn' ? 'গড় অনুমোদন হার' : 'Sample Coverage Ratio'}
           </div>
           <div className="text-3xl font-bold text-[#16834A] tabular-nums">
-            {Math.round((totalBen / totalApps) * 100)}%
+            {meanCoverage}%
           </div>
         </div>
       </div>
@@ -90,7 +90,7 @@ export function ResearchPage() {
               </tr>
             </thead>
             <tbody className="divide-y divide-emerald-900/10">
-              {DEMO_STATISTICS.map((row) => (
+              {statisticsList.map((row) => (
                 <tr key={row.statId} className="hover:bg-[#F7FAF8]">
                   <td className="py-3.5 pr-4 font-semibold text-[#263B30]">
                     {lang === 'bn' ? row.regionNameBn : row.regionNameEn}

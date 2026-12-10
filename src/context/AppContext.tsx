@@ -33,13 +33,59 @@ import {
   PublicNotice,
   SiteContactInfo,
   SiteContentDocument,
+  StatisticsSummary,
   UserRole,
 } from '../types/dss';
 import { TRANSLATIONS } from '../i18n/translations';
 import { DEFAULT_SITE_CONTENT } from '../data/defaultSiteContent';
-import { DEMO_NOTICES, DEMO_OFFICES, DEMO_SERVICES } from '../data/demoData';
+import { DEMO_NOTICES, DEMO_OFFICES, DEMO_SERVICES, DEMO_STATISTICS } from '../data/demoData';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'safix532@gmail.com';
+
+function localizeAdminAuthError(message: string, lang: Language): string {
+  if (lang !== 'bn') return message;
+  const lower = message.toLowerCase();
+  if (lower.includes('invalid username or password')) {
+    return 'ইউজারনেম অথবা পাসওয়ার্ড সঠিক নয়। অনুগ্রহ করে সঠিকভাবে টাইপ করুন বা Google দিয়ে সাইন-ইন করে রিসেট করুন।';
+  }
+  if (lower.includes('username and password are required')) {
+    return 'ইউজারনেম এবং পাসওয়ার্ড উভয়ই লিখুন।';
+  }
+  if (lower.includes('current password is required')) {
+    return 'ইউজারনেম ও পাসওয়ার্ড পরিবর্তনের জন্য বর্তমান পাসওয়ার্ড দিন।';
+  }
+  if (lower.includes('current password is incorrect')) {
+    return 'বর্তমান পাসওয়ার্ডটি সঠিক নয়।';
+  }
+  if (lower.includes('current credentials not found')) {
+    return 'বর্তমান অ্যাডমিন লগইন তথ্য পাওয়া যায়নি।';
+  }
+  if (lower.includes('username must be 3-64')) {
+    return 'ইউজারনেম ৩ থেকে ৬৪ অক্ষরের হতে হবে (ইংরেজি অক্ষর, সংখ্যা, ., _, -, @)।';
+  }
+  if (lower.includes('password must be between 6 and 128')) {
+    return 'পাসওয়ার্ড কমপক্ষে ৬ থেকে ১২৮ অক্ষরের হতে হবে।';
+  }
+  if (lower.includes('too many login attempts') || lower.includes('too many requests')) {
+    return 'অনেকবার ভুল চেষ্টা করা হয়েছে। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
+  }
+  if (lower.includes('environment secrets')) {
+    return 'সার্ভারের এনভায়রনমেন্ট সেটিংস থেকে অ্যাডমিন তথ্য নির্ধারিত রয়েছে। নির্ধারিত তথ্য বা Google সাইন-ইন ব্যবহার করুন।';
+  }
+  if (lower.includes('already configured')) {
+    return 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড আগেই সেট করা আছে। পরিবর্তন করতে অ্যাডমিন প্যানেলে লগইন করুন।';
+  }
+  if (lower.includes('not been set up yet')) {
+    return 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড এখনো সেট করা হয়নি। প্রথমে সেটআপ সম্পন্ন করুন।';
+  }
+  if (lower.includes('unauthorized') || lower.includes('central admin privileges required')) {
+    return 'অ্যাডমিন অনুমোদন পাওয়া যায়নি। অনুগ্রহ করে পুনরায় লগইন করুন।';
+  }
+  if (lower.includes('session expired')) {
+    return 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।';
+  }
+  return message;
+}
 
 export interface AdminSession {
   token: string;
@@ -68,6 +114,8 @@ interface AppContextValue {
   setOfficesListState: React.Dispatch<React.SetStateAction<DssOffice[]>>;
   noticesList: PublicNotice[];
   setNoticesListState: React.Dispatch<React.SetStateAction<PublicNotice[]>>;
+  statisticsList: StatisticsSummary[];
+  setStatisticsListState: React.Dispatch<React.SetStateAction<StatisticsSummary[]>>;
   refreshPublicCatalog: () => Promise<void>;
   user: User | null;
   authReady: boolean;
@@ -79,6 +127,7 @@ interface AppContextValue {
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   adminSession: AdminSession | null;
+  invalidateAdminSession: (message?: string) => void;
   adminAuthStatus: AdminAuthStatus | null;
   refreshAdminAuthStatus: () => Promise<void>;
   setupAdminCredentials: (username: string, password: string) => Promise<void>;
@@ -116,6 +165,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const [servicesList, setServicesList] = useState<DssService[]>(DEMO_SERVICES);
   const [officesList, setOfficesList] = useState<DssOffice[]>(DEMO_OFFICES);
   const [noticesList, setNoticesList] = useState<PublicNotice[]>(DEMO_NOTICES);
+  const [statisticsList, setStatisticsList] = useState<StatisticsSummary[]>(DEMO_STATISTICS);
   const siteContentUpdatedAtRef = useRef<number>(0);
 
   const parseUpdatedAtMs = (raw: unknown): number => {
@@ -230,6 +280,32 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     document.documentElement.lang = lang;
   }, [lang]);
 
+  useEffect(() => {
+    if (!adminSession) return;
+    const expiredMsg =
+      lang === 'bn'
+        ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে আবার সাইন-ইন করুন।'
+        : 'Admin session expired. Please sign in again.';
+    const remainingMs = adminSession.expiresAt - Date.now();
+    if (remainingMs <= 0) {
+      setAdminSession(null);
+      setAuthError(expiredMsg);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setAdminSession(null);
+      setAuthError(expiredMsg);
+    }, remainingMs);
+    return () => window.clearTimeout(timer);
+  }, [adminSession, lang]);
+
+  const invalidateAdminSession = useCallback((message?: string) => {
+    setAdminSession(null);
+    if (message) {
+      setAuthError(message);
+    }
+  }, []);
+
   // Real-time listener on single public CMS document /siteContent/main when authenticated
   useEffect(() => {
     if (!authReady || !user) return;
@@ -249,10 +325,44 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshAdminAuthStatus = useCallback(async () => {
     try {
-      const resp = await fetch('/api/admin-auth/status');
-      if (resp.ok) {
-        const status = (await resp.json()) as AdminAuthStatus;
+      const [statusResp, sessionResp] = await Promise.all([
+        fetch('/api/admin-auth/status', { credentials: 'same-origin' }),
+        fetch('/api/admin-auth/session', { credentials: 'same-origin' }).catch(() => null),
+      ]);
+      if (statusResp.ok) {
+        const status = (await statusResp.json()) as AdminAuthStatus;
         setAdminAuthStatus(status);
+      }
+      if (sessionResp && sessionResp.ok) {
+        const sessionData = (await sessionResp.json()) as {
+          authenticated?: boolean;
+          username?: string;
+          expiresAt?: number;
+        };
+        if (
+          sessionData.authenticated &&
+          typeof sessionData.username === 'string' &&
+          typeof sessionData.expiresAt === 'number' &&
+          sessionData.expiresAt > Date.now()
+        ) {
+          setAdminSession((prev) => {
+            if (
+              prev &&
+              prev.token !== 'cookie' &&
+              prev.expiresAt > Date.now() &&
+              prev.username.toLowerCase() === sessionData.username!.toLowerCase()
+            ) {
+              return prev;
+            }
+            return {
+              token: 'cookie',
+              username: sessionData.username!,
+              expiresAt: sessionData.expiresAt!,
+            };
+          });
+        } else if (sessionData.authenticated === false) {
+          setAdminSession((prev) => (prev?.token === 'cookie' ? null : prev));
+        }
       }
     } catch {
       // Ignore if status endpoint is temporarily unreachable
@@ -268,6 +378,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         services?: DssService[];
         offices?: DssOffice[];
         notices?: PublicNotice[];
+        statistics?: StatisticsSummary[];
       };
       if (data.siteContent) {
         applySiteContentIfNewer(data.siteContent);
@@ -281,17 +392,39 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       if (Array.isArray(data.notices) && data.notices.length > 0) {
         setNoticesList(data.notices);
       }
+      if (Array.isArray(data.statistics) && data.statistics.length > 0) {
+        setStatisticsList((prev) => {
+          const map = new Map<string, StatisticsSummary>();
+          (prev.length > 0 ? prev : DEMO_STATISTICS).forEach((s) => map.set(s.statId, s));
+          data.statistics!.forEach((s) => {
+            if (!s || !s.statId) return;
+            const totalApplications = Math.max(0, Math.round(Number(s.totalApplications) || 0));
+            const activeBeneficiaries = Math.max(0, Math.round(Number(s.activeBeneficiaries) || 0));
+            const pct =
+              totalApplications > 0 ? Math.round((activeBeneficiaries / totalApplications) * 100) : 0;
+            map.set(s.statId, {
+              ...s,
+              totalApplications,
+              activeBeneficiaries,
+              coverageRateLabel: `${pct}%`,
+            });
+          });
+          return Array.from(map.values());
+        });
+      }
     } catch {
       // Ignore if server CMS state is empty
     }
   }, [applySiteContentIfNewer]);
 
   const refreshPublicCatalog = useCallback(async () => {
+    const serverCmsPromise = refreshServerCms();
     try {
-      const [srvSnap, offSnap, notSnap] = await Promise.all([
+      const [srvSnap, offSnap, notSnap, statSnap] = await Promise.all([
         getDocs(query(collection(db, 'services'), limit(50))),
         getDocs(query(collection(db, 'offices'), where('isActive', '==', true), limit(50))),
         getDocs(query(collection(db, 'notices'), where('published', '==', true), limit(50))),
+        getDocs(query(collection(db, 'statistics'), limit(30))),
       ]);
 
       if (!srvSnap.empty) {
@@ -351,10 +484,33 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
           })
         );
       }
+
+      if (!statSnap.empty) {
+        const fsStats: StatisticsSummary[] = statSnap.docs.map((d) => {
+          const x = d.data();
+          const totalApplications = Math.max(0, Math.round(Number(x.totalApplications || 0)));
+          const activeBeneficiaries = Math.max(0, Math.round(Number(x.activeBeneficiaries || 0)));
+          const pct =
+            totalApplications > 0 ? Math.round((activeBeneficiaries / totalApplications) * 100) : 0;
+          return {
+            statId: x.statId,
+            scope: x.scope,
+            regionNameBn: x.regionNameBn,
+            regionNameEn: x.regionNameEn,
+            totalApplications,
+            activeBeneficiaries,
+            coverageRateLabel: `${pct}%`,
+          };
+        });
+        const map = new Map<string, StatisticsSummary>();
+        DEMO_STATISTICS.forEach((s) => map.set(s.statId, s));
+        fsStats.forEach((s) => map.set(s.statId, s));
+        setStatisticsList(Array.from(map.values()));
+      }
     } catch {
       // Keep default/server catalog if Firestore collections are not seeded yet
     }
-    await refreshServerCms();
+    await serverCmsPromise;
   }, [refreshServerCms]);
 
   useEffect(() => {
@@ -525,7 +681,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const getAdminAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {};
     if (adminSession?.token) {
-      headers.Authorization = `Bearer ${adminSession.token}`;
+      if (adminSession.expiresAt > Date.now()) {
+        if (adminSession.token !== 'cookie') {
+          headers.Authorization = `Bearer ${adminSession.token}`;
+        }
+      } else {
+        setAdminSession(null);
+      }
     }
     if (user && role === 'central_admin') {
       try {
@@ -543,7 +705,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
   const getUserAuthHeaders = useCallback(async (): Promise<Record<string, string>> => {
     const headers: Record<string, string> = {};
     if (adminSession?.token) {
-      headers.Authorization = `Bearer ${adminSession.token}`;
+      if (adminSession.expiresAt > Date.now()) {
+        if (adminSession.token !== 'cookie') {
+          headers.Authorization = `Bearer ${adminSession.token}`;
+        }
+      } else {
+        setAdminSession(null);
+      }
     }
     if (user) {
       try {
@@ -564,6 +732,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const resp = await fetch('/api/admin-auth/setup', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
@@ -574,7 +743,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         expiresAt?: number;
       };
       if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-        throw new Error(data.error || 'Failed to configure admin credentials');
+        throw new Error(
+          localizeAdminAuthError(
+            data.error || 'Failed to configure admin credentials',
+            lang
+          )
+        );
       }
       setAdminSession({
         token: data.token,
@@ -583,9 +757,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       });
       await refreshAdminAuthStatus();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Admin setup failed';
+      const msg =
+        err instanceof Error
+          ? localizeAdminAuthError(err.message, lang)
+          : lang === 'bn'
+            ? 'অ্যাডমিন সেটআপ সম্পন্ন করা যায়নি।'
+            : 'Admin setup failed';
       setAuthError(msg);
-      throw err;
+      throw new Error(msg);
     } finally {
       setAuthBusy(false);
     }
@@ -597,6 +776,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     try {
       const resp = await fetch('/api/admin-auth/login', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
@@ -607,17 +787,25 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         expiresAt?: number;
       };
       if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-        throw new Error(data.error || 'Invalid username or password');
+        throw new Error(
+          localizeAdminAuthError(data.error || 'Invalid username or password.', lang)
+        );
       }
       setAdminSession({
         token: data.token,
         username: data.username,
         expiresAt: data.expiresAt,
       });
+      await refreshAdminAuthStatus();
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Admin sign-in failed';
+      const msg =
+        err instanceof Error
+          ? localizeAdminAuthError(err.message, lang)
+          : lang === 'bn'
+            ? 'অ্যাডমিন লগইন ব্যর্থ হয়েছে।'
+            : 'Admin sign-in failed';
       setAuthError(msg);
-      throw err;
+      throw new Error(msg);
     } finally {
       setAuthBusy(false);
     }
@@ -631,6 +819,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     const authHeaders = await getAdminAuthHeaders();
     const resp = await fetch('/api/admin-auth/credentials', {
       method: 'PUT',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         ...authHeaders,
@@ -644,7 +833,12 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       expiresAt?: number;
     };
     if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-      throw new Error(data.error || 'Failed to update admin credentials');
+      throw new Error(
+        localizeAdminAuthError(
+          data.error || 'Failed to update admin credentials',
+          lang
+        )
+      );
     }
     setAdminSession({
       token: data.token,
@@ -671,10 +865,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     setAuthBusy(true);
     setAuthError(null);
     try {
-      if (adminSession?.token) {
+      if (adminSession) {
+        const headers: Record<string, string> = {};
+        if (adminSession.token && adminSession.token !== 'cookie') {
+          headers.Authorization = `Bearer ${adminSession.token}`;
+        }
         await fetch('/api/admin-auth/logout', {
           method: 'POST',
-          headers: { Authorization: `Bearer ${adminSession.token}` },
+          credentials: 'same-origin',
+          headers,
         }).catch(() => undefined);
         setAdminSession(null);
       }
@@ -691,43 +890,75 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const effectiveRole: UserRole = adminSession ? 'central_admin' : role;
+  const isAdminSessionValid = Boolean(
+    adminSession && adminSession.expiresAt > Date.now()
+  );
+  const effectiveRole: UserRole = isAdminSessionValid ? 'central_admin' : role;
 
-  const value: AppContextValue = {
-    lang,
-    setLang,
-    t: mergedT,
-    siteContent,
-    setSiteContentState,
-    contactInfo: siteContent.contact,
-    servicesList,
-    setServicesListState: setServicesList,
-    officesList,
-    setOfficesListState: setOfficesList,
-    noticesList,
-    setNoticesListState: setNoticesList,
-    refreshPublicCatalog,
-    user,
-    authReady,
-    role: effectiveRole,
-    assignedOfficeId,
-    authBusy,
-    authError,
-    setAuthError,
-    signInWithGoogle,
-    logout,
-    adminSession,
-    adminAuthStatus,
-    refreshAdminAuthStatus,
-    setupAdminCredentials,
-    loginAdminWithPassword,
-    updateAdminCredentials,
-    getAdminAuthHeaders,
-    getUserAuthHeaders,
-    isAdmin: effectiveRole === 'central_admin',
-    isOfficeStaff: effectiveRole === 'office_staff' || effectiveRole === 'central_admin',
-    isResearcher: effectiveRole === 'researcher' || effectiveRole === 'central_admin',
-  };
+  const value = useMemo<AppContextValue>(
+    () => ({
+      lang,
+      setLang,
+      t: mergedT,
+      siteContent,
+      setSiteContentState,
+      contactInfo: siteContent.contact,
+      servicesList,
+      setServicesListState: setServicesList,
+      officesList,
+      setOfficesListState: setOfficesList,
+      noticesList,
+      setNoticesListState: setNoticesList,
+      statisticsList,
+      setStatisticsListState: setStatisticsList,
+      refreshPublicCatalog,
+      user,
+      authReady,
+      role: effectiveRole,
+      assignedOfficeId,
+      authBusy,
+      authError,
+      setAuthError,
+      signInWithGoogle,
+      logout,
+      adminSession: isAdminSessionValid ? adminSession : null,
+      invalidateAdminSession,
+      adminAuthStatus,
+      refreshAdminAuthStatus,
+      setupAdminCredentials,
+      loginAdminWithPassword,
+      updateAdminCredentials,
+      getAdminAuthHeaders,
+      getUserAuthHeaders,
+      isAdmin: effectiveRole === 'central_admin',
+      isOfficeStaff: effectiveRole === 'office_staff' || effectiveRole === 'central_admin',
+      isResearcher: effectiveRole === 'researcher' || effectiveRole === 'central_admin',
+    }),
+    [
+      lang,
+      mergedT,
+      siteContent,
+      setSiteContentState,
+      servicesList,
+      officesList,
+      noticesList,
+      statisticsList,
+      refreshPublicCatalog,
+      user,
+      authReady,
+      effectiveRole,
+      assignedOfficeId,
+      authBusy,
+      authError,
+      isAdminSessionValid,
+      adminSession,
+      invalidateAdminSession,
+      adminAuthStatus,
+      refreshAdminAuthStatus,
+      getAdminAuthHeaders,
+      getUserAuthHeaders,
+    ]
+  );
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }

@@ -84,7 +84,7 @@ export function PublicHeader() {
   return (
     <header
       ref={navRef}
-      className="sticky top-0 z-40 bg-white/95 backdrop-blur border-b border-emerald-900/10"
+      className="sticky top-0 z-40 bg-white border-b border-emerald-900/10"
     >
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-6">
         {/* Zone 1: Single-line Brand Wordmark */}
@@ -96,6 +96,8 @@ export function PublicHeader() {
             <img
               src={brandLogoUrl}
               alt={t.brand}
+              loading="eager"
+              decoding="async"
               className="w-9 h-9 object-contain shrink-0"
             />
           )}

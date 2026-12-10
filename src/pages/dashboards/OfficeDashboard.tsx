@@ -21,7 +21,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../../context/AppContext';
-import { db } from '../../lib/firebase';
+import { db, isFirestoreOfflineError } from '../../lib/firebase';
 import { BLUEPRINT_CONSTRAINTS, ServiceApplication } from '../../types/dss';
 import { DashboardLayout, DashboardNavItem } from '../../components/layout/DashboardLayout';
 import {
@@ -31,6 +31,24 @@ import {
   StatusLabel,
 } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+
+function parseUpdatedAtMs(raw: unknown): number {
+  if (!raw) return 0;
+  if (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'toMillis' in raw &&
+    typeof (raw as { toMillis?: () => number }).toMillis === 'function'
+  ) {
+    return (raw as { toMillis: () => number }).toMillis();
+  }
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof raw === 'number') return raw;
+  return 0;
+}
 
 function formatDocDate(raw: unknown): string {
   if (
@@ -49,6 +67,8 @@ export function OfficeDashboard() {
     lang,
     user,
     isAdmin,
+    adminSession,
+    invalidateAdminSession,
     assignedOfficeId,
     officesList,
     servicesList,
@@ -83,26 +103,38 @@ export function OfficeDashboard() {
   const office =
     officesList.find((o) => o.officeId === selectedOfficeId) || officesList[0];
 
+  const missingOfficeAssignment = !isAdmin && !assignedOfficeId;
+
   const loadOfficeApplications = useCallback(async () => {
-    if (!selectedOfficeId) return;
+    if (!selectedOfficeId || missingOfficeAssignment) {
+      setApplications([]);
+      setLoading(false);
+      return;
+    }
     setLoading(true);
     setErrorMsg(null);
     try {
       const headers = await getUserAuthHeaders();
-      let serverApps: ServiceApplication[] = [];
+      type TimedApp = ServiceApplication & { _ts?: number };
+      let serverApps: (ServiceApplication & { updatedAt?: string; createdAt?: string })[] = [];
 
       if (headers.Authorization || headers['X-Firebase-Id-Token']) {
         const resp = await fetch(
           `/api/applications?officeId=${encodeURIComponent(selectedOfficeId)}`,
           { headers }
         ).catch(() => null);
+        if (resp?.status === 401 && adminSession) {
+          invalidateAdminSession('Session expired. Please sign in again.');
+        }
         if (resp?.ok) {
-          const data = (await resp.json()) as { applications?: ServiceApplication[] };
+          const data = (await resp.json()) as {
+            applications?: (ServiceApplication & { updatedAt?: string; createdAt?: string })[];
+          };
           serverApps = Array.isArray(data.applications) ? data.applications : [];
         }
       }
 
-      let fsApps: ServiceApplication[] = [];
+      let fsApps: TimedApp[] = [];
       if (user) {
         const q = query(
           collection(db, 'applications'),
@@ -126,15 +158,31 @@ export function OfficeDashboard() {
               remarks: x.remarks || '',
               submittedDateLabel: formatDocDate(x.createdAt),
               ...(x.formDetails ? { formDetails: x.formDetails } : {}),
+              _ts: parseUpdatedAtMs(x.updatedAt || x.createdAt),
             };
           });
         }
       }
 
-      const merged = new Map<string, ServiceApplication>();
+      const merged = new Map<string, TimedApp>();
       fsApps.forEach((a) => merged.set(a.applicationId, a));
-      serverApps.forEach((a) => merged.set(a.applicationId, a));
-      const rows = Array.from(merged.values());
+      serverApps.forEach((srv) => {
+        const srvTs = parseUpdatedAtMs(srv.updatedAt || srv.createdAt);
+        const existing = merged.get(srv.applicationId);
+        if (!existing || srvTs >= (existing._ts || 0)) {
+          merged.set(srv.applicationId, {
+            ...srv,
+            formDetails: srv.formDetails || existing?.formDetails,
+            _ts: srvTs,
+          });
+        } else if (!existing.formDetails && srv.formDetails) {
+          merged.set(srv.applicationId, { ...existing, formDetails: srv.formDetails });
+        }
+      });
+      const rows: ServiceApplication[] = Array.from(merged.values()).map(({ _ts, ...rest }) => {
+        void _ts;
+        return rest;
+      });
       setApplications(rows);
 
       const initialRemarks: Record<string, string> = {};
@@ -149,7 +197,7 @@ export function OfficeDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [selectedOfficeId, user, getUserAuthHeaders]);
+  }, [selectedOfficeId, missingOfficeAssignment, user, adminSession, invalidateAdminSession, getUserAuthHeaders]);
 
   useEffect(() => {
     loadOfficeApplications();
@@ -165,6 +213,7 @@ export function OfficeDashboard() {
     const nextRemarks = (draftRemarks[applicationId] || '')
       .trim()
       .slice(0, BLUEPRINT_CONSTRAINTS.remarks.max);
+    const currentRecord = applications.find((a) => a.applicationId === applicationId);
 
     try {
       const headers = await getUserAuthHeaders();
@@ -173,25 +222,50 @@ export function OfficeDashboard() {
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', ...headers },
-          body: JSON.stringify({ status: nextStatus, remarks: nextRemarks }),
+          body: JSON.stringify({
+            status: nextStatus,
+            remarks: nextRemarks,
+            ...(currentRecord ? { fallbackRecord: currentRecord } : {}),
+          }),
         }
       ).catch(() => null);
 
-      if (resp && !resp.ok && resp.status !== 404 && !user) {
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession('Session expired. Please sign in again.');
+      }
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const err = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(err.error || 'Failed to update application status.');
       }
 
+      const expressOk = Boolean(resp?.ok);
+      let fsUpdated = false;
       if (user) {
-        const appRef = doc(db, 'applications', applicationId);
-        const snap = await getDoc(appRef).catch(() => null);
-        if (snap?.exists()) {
-          await updateDoc(appRef, {
-            status: nextStatus,
-            remarks: nextRemarks,
-            updatedAt: serverTimestamp(),
-          });
+        try {
+          const appRef = doc(db, 'applications', applicationId);
+          const snap = await getDoc(appRef);
+          if (snap.exists()) {
+            await updateDoc(appRef, {
+              status: nextStatus,
+              remarks: nextRemarks,
+              updatedAt: serverTimestamp(),
+            });
+            fsUpdated = true;
+          }
+        } catch (fsErr) {
+          if (!expressOk && !isFirestoreOfflineError(fsErr)) {
+            throw fsErr;
+          }
         }
+      }
+
+      if (!expressOk && !fsUpdated) {
+        throw new Error(
+          lang === 'bn'
+            ? 'সার্ভার বা ডাটাবেজে আবেদনের অবস্থা সংরক্ষণ করা যায়নি।'
+            : 'Failed to persist status update to server or Firestore.'
+        );
       }
 
       setApplications((prev) =>
@@ -281,6 +355,16 @@ export function OfficeDashboard() {
     >
       <div className="space-y-6">
         {errorMsg && <ErrorAlert message={errorMsg} />}
+
+        {missingOfficeAssignment && (
+          <ErrorAlert
+            message={
+              lang === 'bn'
+                ? 'আপনার অ্যাকাউন্টে এখনো কোনো সমাজসেবা কার্যালয় নির্ধারিত হয়নি। অনুগ্রহ করে কেন্দ্রীয় অ্যাডমিনের মাধ্যমে আপনার কার্যালয় (Office ID) নির্ধারণ করুন।'
+                : 'No DSS office is assigned to your account yet. Please ask Central Admin to assign your Office ID in Role Management.'
+            }
+          />
+        )}
 
         {successMsg && (
           <div className="bg-[#EAF5EE] border border-emerald-900/15 rounded-xl px-4 py-3 flex items-center gap-2.5 text-sm text-[#16834A] font-medium">

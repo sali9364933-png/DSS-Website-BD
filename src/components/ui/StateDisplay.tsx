@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
@@ -14,13 +14,19 @@ export function SafeImage({
   alt,
   className = '',
   fallbackTitle,
+  eager = false,
 }: {
   src: string;
   alt: string;
   className?: string;
   fallbackTitle?: string;
+  eager?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    setFailed(false);
+  }, [src]);
 
   if (failed || !src) {
     return (
@@ -41,6 +47,8 @@ export function SafeImage({
     <img
       src={src}
       alt={alt}
+      loading={eager ? 'eager' : 'lazy'}
+      decoding="async"
       referrerPolicy="no-referrer"
       onError={() => setFailed(true)}
       className={className}

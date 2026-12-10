@@ -47,6 +47,7 @@ export function ApplyPage() {
     lang,
     user,
     adminSession,
+    invalidateAdminSession,
     signInWithGoogle,
     authBusy,
     getUserAuthHeaders,
@@ -151,13 +152,17 @@ export function ApplyPage() {
     const paramService = searchParams.get('service');
     if (paramService && servicesList.some((s) => s.serviceId === paramService)) {
       setServiceId(paramService);
-    } else if (
+    }
+  }, [searchParams, servicesList]);
+
+  useEffect(() => {
+    if (
       servicesList.length > 0 &&
       !servicesList.some((s) => s.serviceId === serviceId)
     ) {
       setServiceId(servicesList[0].serviceId);
     }
-  }, [searchParams, servicesList, serviceId]);
+  }, [servicesList, serviceId]);
 
   useEffect(() => {
     if (
@@ -372,6 +377,9 @@ export function ApplyPage() {
         }),
       });
       if (!resp.ok) {
+        if (resp.status === 401 && adminSession) {
+          invalidateAdminSession('Session expired. Please sign in again.');
+        }
         const errData = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(errData.error || 'Failed to save application.');
       }

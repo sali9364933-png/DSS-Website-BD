@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import {
   UserCheck,
@@ -30,6 +30,7 @@ export function LoginPage() {
     signInWithGoogle,
     setupAdminCredentials,
     loginAdminWithPassword,
+    refreshAdminAuthStatus,
     logout,
   } = useApp();
   const navigate = useNavigate();
@@ -41,6 +42,10 @@ export function LoginPage() {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+
+  useEffect(() => {
+    void refreshAdminAuthStatus();
+  }, [refreshAdminAuthStatus]);
 
   const isAuthenticated = Boolean(user || adminSession);
 
@@ -201,11 +206,19 @@ export function LoginPage() {
                         minLength={3}
                         maxLength={64}
                         autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         placeholder={lang === 'bn' ? 'যেমন: admin' : 'e.g., admin'}
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
                         className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                       />
+                      <p className="text-[11px] text-[#263B30]/60">
+                        {lang === 'bn'
+                          ? '৩–৬৪ অক্ষর (ইংরেজি অক্ষর, সংখ্যা, ., _, -, @)'
+                          : '3–64 characters (letters, numbers, ., _, -, @)'}
+                      </p>
                     </div>
                     <div className="space-y-1.5">
                       <label className="block text-xs font-semibold text-[#263B30]">
@@ -277,6 +290,9 @@ export function LoginPage() {
                         type="text"
                         required
                         autoComplete="username"
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         placeholder={lang === 'bn' ? 'ইউজারনেম লিখুন' : 'Enter username'}
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
@@ -330,6 +346,30 @@ export function LoginPage() {
                         ? 'সার্ভার-ভেরিফাইড পাসওয়ার্ড ও সেশন টোকেনের মাধ্যমে সুরক্ষিত।'
                         : 'Protected by server-verified hashed credentials and session tokens.'}
                     </p>
+                    {(adminAuthStatus?.usingEnvBootstrap || authError) && (
+                      <div className="bg-[#EAF5EE] border border-emerald-900/15 rounded-xl p-3.5 space-y-2 text-xs text-[#263B30]">
+                        <p className="leading-relaxed">
+                          {lang === 'bn'
+                            ? 'ইউজারনেম বা পাসওয়ার্ড ভুলে গেলে অথবা রিসেট করতে চাইলে Google সাইন-ইন ব্যবহার করে অ্যাডমিন প্যানেলে প্রবেশ করুন এবং লগইন সেটিংস থেকে নতুন ইউজারনেম ও পাসওয়ার্ড সেভ করুন।'
+                            : 'Forgot or need to reset your password? Sign in with your Admin Google account and set a new username & password in the Admin Panel.'}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAuthTab('google');
+                            setAuthError(null);
+                          }}
+                          className="inline-flex items-center gap-1.5 font-semibold text-[#16834A] hover:underline"
+                        >
+                          <span>
+                            {lang === 'bn'
+                              ? 'Google সাইন-ইন ট্যাবে যান'
+                              : 'Switch to Google Sign-In'}
+                          </span>
+                          <ArrowRight className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    )}
                   </form>
                 )
               ) : (

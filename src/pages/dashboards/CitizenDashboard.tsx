@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import {
   collection,
+  deleteField,
   doc,
   getDoc,
   getDocs,
@@ -26,7 +27,7 @@ import {
   where,
 } from 'firebase/firestore';
 import { useApp } from '../../context/AppContext';
-import { db } from '../../lib/firebase';
+import { db, isFirestoreOfflineError } from '../../lib/firebase';
 import {
   BLUEPRINT_CONSTRAINTS,
   CitizenComplaint,
@@ -41,6 +42,24 @@ import {
   StatusLabel,
 } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+
+function parseUpdatedAtMs(raw: unknown): number {
+  if (!raw) return 0;
+  if (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'toMillis' in raw &&
+    typeof (raw as { toMillis?: () => number }).toMillis === 'function'
+  ) {
+    return (raw as { toMillis: () => number }).toMillis();
+  }
+  if (typeof raw === 'string') {
+    const parsed = Date.parse(raw);
+    return Number.isNaN(parsed) ? 0 : parsed;
+  }
+  if (typeof raw === 'number') return raw;
+  return 0;
+}
 
 function formatTimestampDate(raw: unknown, fallback = ''): string {
   if (
@@ -62,6 +81,7 @@ export function CitizenDashboard() {
     lang,
     user,
     adminSession,
+    invalidateAdminSession,
     getUserAuthHeaders,
     servicesList,
     officesList,
@@ -142,16 +162,28 @@ export function CitizenDashboard() {
           fetch('/api/complaints', { headers }).catch(() => null),
           fetch('/api/documents', { headers }).catch(() => null),
         ]);
+        if (
+          adminSession &&
+          (appResp?.status === 401 || cmpResp?.status === 401 || docResp?.status === 401)
+        ) {
+          invalidateAdminSession('Session expired. Please sign in again.');
+        }
         if (appResp?.ok) {
-          const data = (await appResp.json()) as { applications?: ServiceApplication[] };
+          const data = (await appResp.json()) as {
+            applications?: (ServiceApplication & { updatedAt?: string; createdAt?: string })[];
+          };
           serverApps = Array.isArray(data.applications) ? data.applications : [];
         }
         if (cmpResp?.ok) {
-          const data = (await cmpResp.json()) as { complaints?: CitizenComplaint[] };
+          const data = (await cmpResp.json()) as {
+            complaints?: (CitizenComplaint & { updatedAt?: string; createdAt?: string })[];
+          };
           serverComplaints = Array.isArray(data.complaints) ? data.complaints : [];
         }
         if (docResp?.ok) {
-          const data = (await docResp.json()) as { documents?: CitizenDocumentMeta[] };
+          const data = (await docResp.json()) as {
+            documents?: (CitizenDocumentMeta & { updatedAt?: string; createdAt?: string })[];
+          };
           serverDocs = Array.isArray(data.documents) ? data.documents : [];
         }
       }
@@ -161,7 +193,10 @@ export function CitizenDashboard() {
         setApplications(serverApps);
         setComplaints(serverComplaints);
         setDocuments(serverDocs);
-        if (serverApps.length > 0 && !docAppId) {
+        if (
+          serverApps.length > 0 &&
+          (!docAppId || !serverApps.some((a) => a.applicationId === docAppId))
+        ) {
           setDocAppId(serverApps[0].applicationId);
         }
         return;
@@ -211,7 +246,8 @@ export function CitizenDashboard() {
         setPrivateEmail(user.email || '');
       }
 
-      const fsApps: ServiceApplication[] = appSnap
+      type TimedApp = ServiceApplication & { _ts?: number };
+      const fsApps: TimedApp[] = appSnap
         ? appSnap.docs.map((d) => {
             const x = d.data();
             return {
@@ -227,11 +263,13 @@ export function CitizenDashboard() {
               remarks: x.remarks,
               submittedDateLabel: formatTimestampDate(x.createdAt),
               ...(x.formDetails ? { formDetails: x.formDetails } : {}),
+              _ts: parseUpdatedAtMs(x.updatedAt || x.createdAt),
             };
           })
         : [];
 
-      const fsComplaints: CitizenComplaint[] = cmpSnap
+      type TimedCmp = CitizenComplaint & { _ts?: number };
+      const fsComplaints: TimedCmp[] = cmpSnap
         ? cmpSnap.docs.map((d) => {
             const x = d.data();
             return {
@@ -242,11 +280,13 @@ export function CitizenDashboard() {
               description: x.description,
               status: x.status,
               createdDateLabel: formatTimestampDate(x.createdAt),
+              _ts: parseUpdatedAtMs(x.updatedAt || x.createdAt),
             };
           })
         : [];
 
-      const fsDocs: CitizenDocumentMeta[] = docSnap
+      type TimedDoc = CitizenDocumentMeta & { _ts?: number };
+      const fsDocs: TimedDoc[] = docSnap
         ? docSnap.docs.map((d) => {
             const x = d.data();
             return {
@@ -257,29 +297,70 @@ export function CitizenDashboard() {
               fileName: x.fileName,
               verifiedStatus: x.verifiedStatus,
               uploadedDateLabel: formatTimestampDate(x.createdAt),
+              _ts: parseUpdatedAtMs(x.updatedAt || x.createdAt),
             };
           })
         : [];
 
-      // Merge & deduplicate (server state captures admin status updates from username/pass panel)
-      const appMap = new Map<string, ServiceApplication>();
+      // Merge & deduplicate by keeping the newer updatedAt record while preserving formDetails
+      const appMap = new Map<string, TimedApp>();
       fsApps.forEach((a) => appMap.set(a.applicationId, a));
-      serverApps.forEach((a) => appMap.set(a.applicationId, a));
-      const mergedApps = Array.from(appMap.values());
+      (serverApps as (ServiceApplication & { updatedAt?: string; createdAt?: string })[]).forEach((srv) => {
+        const srvTs = parseUpdatedAtMs(srv.updatedAt || srv.createdAt);
+        const existing = appMap.get(srv.applicationId);
+        if (!existing || srvTs >= (existing._ts || 0)) {
+          appMap.set(srv.applicationId, {
+            ...srv,
+            formDetails: srv.formDetails || existing?.formDetails,
+            _ts: srvTs,
+          });
+        } else if (!existing.formDetails && srv.formDetails) {
+          appMap.set(srv.applicationId, { ...existing, formDetails: srv.formDetails });
+        }
+      });
+      const mergedApps: ServiceApplication[] = Array.from(appMap.values()).map(({ _ts, ...rest }) => {
+        void _ts;
+        return rest;
+      });
       setApplications(mergedApps);
-      if (mergedApps.length > 0 && !docAppId) {
+      if (
+        mergedApps.length > 0 &&
+        (!docAppId || !mergedApps.some((a) => a.applicationId === docAppId))
+      ) {
         setDocAppId(mergedApps[0].applicationId);
       }
 
-      const cmpMap = new Map<string, CitizenComplaint>();
+      const cmpMap = new Map<string, TimedCmp>();
       fsComplaints.forEach((c) => cmpMap.set(c.complaintId, c));
-      serverComplaints.forEach((c) => cmpMap.set(c.complaintId, c));
-      setComplaints(Array.from(cmpMap.values()));
+      (serverComplaints as (CitizenComplaint & { updatedAt?: string; createdAt?: string })[]).forEach((srv) => {
+        const srvTs = parseUpdatedAtMs(srv.updatedAt || srv.createdAt);
+        const existing = cmpMap.get(srv.complaintId);
+        if (!existing || srvTs >= (existing._ts || 0)) {
+          cmpMap.set(srv.complaintId, { ...srv, _ts: srvTs });
+        }
+      });
+      setComplaints(
+        Array.from(cmpMap.values()).map(({ _ts, ...rest }) => {
+          void _ts;
+          return rest;
+        })
+      );
 
-      const docMap = new Map<string, CitizenDocumentMeta>();
+      const docMap = new Map<string, TimedDoc>();
       fsDocs.forEach((d) => docMap.set(d.documentId, d));
-      serverDocs.forEach((d) => docMap.set(d.documentId, d));
-      setDocuments(Array.from(docMap.values()));
+      (serverDocs as (CitizenDocumentMeta & { updatedAt?: string; createdAt?: string })[]).forEach((srv) => {
+        const srvTs = parseUpdatedAtMs(srv.updatedAt || srv.createdAt);
+        const existing = docMap.get(srv.documentId);
+        if (!existing || srvTs >= (existing._ts || 0)) {
+          docMap.set(srv.documentId, { ...srv, _ts: srvTs });
+        }
+      });
+      setDocuments(
+        Array.from(docMap.values()).map(({ _ts, ...rest }) => {
+          void _ts;
+          return rest;
+        })
+      );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Unable to load citizen portal records.'
@@ -287,7 +368,7 @@ export function CitizenDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [user, adminSession?.username, getUserAuthHeaders]);
+  }, [user, adminSession, invalidateAdminSession, getUserAuthHeaders, docAppId]);
 
   useEffect(() => {
     loadCitizenData();
@@ -313,6 +394,14 @@ export function CitizenDashboard() {
         lang === 'bn'
           ? 'নাম ২ থেকে ১০০ অক্ষরের মধ্যে হতে হবে।'
           : 'Display name must be 2-100 characters.'
+      );
+      return;
+    }
+    if (cleanDist.length < 2 || cleanDist.length > 60) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'জেলার নাম ২ থেকে ৬০ অক্ষরের মধ্যে হতে হবে।'
+          : 'District must be 2-60 characters.'
       );
       return;
     }
@@ -361,10 +450,10 @@ export function CitizenDashboard() {
       const privPayload: Record<string, unknown> = {
         uid: user.uid,
         email: (privateEmail || user.email || 'citizen@example.com').slice(0, 150),
+        phone: cleanPhone ? cleanPhone : deleteField(),
+        address: cleanAddress ? cleanAddress : deleteField(),
         updatedAt: serverTimestamp(),
       };
-      if (cleanPhone) privPayload.phone = cleanPhone;
-      if (cleanAddress) privPayload.address = cleanAddress;
       await setDoc(privateRef, privPayload, { merge: true });
 
       setSuccessMsg(
@@ -374,7 +463,13 @@ export function CitizenDashboard() {
       );
     } catch (err) {
       setErrorMsg(
-        err instanceof Error ? err.message : 'Unable to save profile.'
+        isFirestoreOfflineError(err)
+          ? lang === 'bn'
+            ? 'নেটওয়ার্ক বিচ্ছিন্ন থাকায় প্রোফাইল সংরক্ষণ করা যায়নি।'
+            : 'Unable to reach Firestore right now. Check connection and try again.'
+          : err instanceof Error
+            ? err.message
+            : 'Unable to save profile.'
       );
     } finally {
       setSaving(false);
@@ -392,21 +487,42 @@ export function CitizenDashboard() {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ remarks: cleanRemarks }),
-      });
-      if (!resp.ok && resp.status !== 404) {
+      }).catch(() => null);
+
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession('Session expired. Please sign in again.');
+      }
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const d = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(d.error || 'Failed to update remarks');
       }
 
+      let fsUpdated = false;
       if (user) {
-        const appRef = doc(db, 'applications', applicationId);
-        const snap = await getDoc(appRef).catch(() => null);
-        if (snap?.exists()) {
-          await updateDoc(appRef, {
-            remarks: cleanRemarks,
-            updatedAt: serverTimestamp(),
-          });
+        try {
+          const appRef = doc(db, 'applications', applicationId);
+          const snap = await getDoc(appRef);
+          if (snap.exists()) {
+            await updateDoc(appRef, {
+              remarks: cleanRemarks,
+              updatedAt: serverTimestamp(),
+            });
+            fsUpdated = true;
+          }
+        } catch (fsErr) {
+          if (!resp?.ok && !isFirestoreOfflineError(fsErr)) {
+            throw fsErr;
+          }
         }
+      }
+
+      if (!resp?.ok && !fsUpdated) {
+        throw new Error(
+          lang === 'bn'
+            ? 'আবেদন মন্তব্য সার্ভারে সংরক্ষণ করা সম্ভব হয়নি।'
+            : 'Unable to persist remarks on server or Firestore.'
+        );
       }
 
       setApplications((prev) =>
@@ -458,22 +574,31 @@ export function CitizenDashboard() {
         error?: string;
         document?: CitizenDocumentMeta;
       };
+      if (resp.status === 401 && adminSession) {
+        invalidateAdminSession('Session expired. Please sign in again.');
+      }
       if (!resp.ok || !resData.document) {
         throw new Error(resData.error || 'Failed to attach document metadata.');
       }
 
       if (user) {
-        const appSnap = await getDoc(doc(db, 'applications', docAppId)).catch(() => null);
-        if (appSnap?.exists()) {
-          await setDoc(doc(db, 'documents', documentId), {
-            documentId,
-            ownerUid: user.uid,
-            applicationId: docAppId,
-            docType,
-            fileName: cleanFileName,
-            verifiedStatus: 'pending',
-            createdAt: serverTimestamp(),
-          }).catch(() => undefined);
+        try {
+          const appSnap = await getDoc(doc(db, 'applications', docAppId));
+          if (appSnap.exists()) {
+            await setDoc(doc(db, 'documents', documentId), {
+              documentId,
+              ownerUid: user.uid,
+              applicationId: docAppId,
+              docType,
+              fileName: cleanFileName,
+              verifiedStatus: 'pending',
+              createdAt: serverTimestamp(),
+            });
+          }
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) {
+            console.warn('Firestore document mirror skipped:', fsErr);
+          }
         }
       }
 
@@ -533,23 +658,32 @@ export function CitizenDashboard() {
         error?: string;
         complaint?: CitizenComplaint;
       };
+      if (resp.status === 401 && adminSession) {
+        invalidateAdminSession('Session expired. Please sign in again.');
+      }
       if (!resp.ok || !resData.complaint) {
         throw new Error(resData.error || 'Failed to submit complaint.');
       }
 
       if (user) {
-        const offSnap = await getDoc(doc(db, 'offices', cmpOfficeId)).catch(() => null);
-        if (offSnap?.exists()) {
-          await setDoc(doc(db, 'complaints', complaintId), {
-            complaintId,
-            citizenUid: user.uid,
-            officeId: cmpOfficeId,
-            subject: cleanSub,
-            description: cleanDesc,
-            status: 'open',
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          }).catch(() => undefined);
+        try {
+          const offSnap = await getDoc(doc(db, 'offices', cmpOfficeId));
+          if (offSnap.exists()) {
+            await setDoc(doc(db, 'complaints', complaintId), {
+              complaintId,
+              citizenUid: user.uid,
+              officeId: cmpOfficeId,
+              subject: cleanSub,
+              description: cleanDesc,
+              status: 'open',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          }
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) {
+            console.warn('Firestore complaint mirror skipped:', fsErr);
+          }
         }
       }
 
@@ -835,7 +969,18 @@ export function CitizenDashboard() {
                                     onClick={() => handleUpdateRemarks(app.applicationId)}
                                     className="px-2.5 py-1 rounded bg-[#16834A] text-white text-xs font-semibold shrink-0"
                                   >
-                                    Save
+                                    {lang === 'bn' ? 'সংরক্ষণ' : 'Save'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() => {
+                                      setEditingAppId(null);
+                                      setEditingRemarks('');
+                                    }}
+                                    className="px-2 py-1 rounded border border-emerald-900/20 text-xs font-semibold text-[#263B30] hover:bg-[#F7FAF8] shrink-0"
+                                  >
+                                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                                   </button>
                                 </div>
                               ) : (
@@ -971,16 +1116,32 @@ export function CitizenDashboard() {
                     <label className="block text-xs font-semibold text-[#263B30]">
                       {lang === 'bn' ? 'ফাইল/সনদের নাম' : 'File Reference Name'}
                     </label>
-                    <input
-                      type="text"
-                      required
-                      minLength={3}
-                      maxLength={120}
-                      placeholder="e.g., nid_front_back.pdf"
-                      value={docFileName}
-                      onChange={(e) => setDocFileName(e.target.value)}
-                      className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs bg-white"
-                    />
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        type="text"
+                        required
+                        minLength={3}
+                        maxLength={120}
+                        placeholder="e.g., nid_front_back.pdf"
+                        value={docFileName}
+                        onChange={(e) => setDocFileName(e.target.value)}
+                        className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs bg-white"
+                      />
+                      <label
+                        className="cursor-pointer p-2 rounded-lg bg-[#EAF5EE] text-[#16834A] hover:bg-emerald-100 shrink-0"
+                        title={lang === 'bn' ? 'ফাইল বাছাই' : 'Choose file'}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        <input
+                          type="file"
+                          className="sr-only"
+                          onChange={(e) => {
+                            const file = e.target.files?.[0];
+                            if (file) setDocFileName(file.name.slice(0, 120));
+                          }}
+                        />
+                      </label>
+                    </div>
                   </div>
                   <button
                     type="submit"

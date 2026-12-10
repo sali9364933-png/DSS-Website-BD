@@ -15,11 +15,12 @@ import {
   ExternalLink,
   X,
 } from 'lucide-react';
+import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { useApp } from '../../context/AppContext';
+import { db } from '../../lib/firebase';
 import {
   DEMO_CHARTER_ITEMS,
   DEMO_POLICIES,
-  DEMO_STATISTICS,
   DEMO_TRACKING_RECORDS,
   GalleryMediaItem,
 } from '../../data/demoData';
@@ -32,15 +33,29 @@ import {
   DSS_VISION_MISSION,
 } from '../../data/ongoingPrograms2026';
 
+function formatTrackDate(raw: unknown): string {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'toDate' in raw &&
+    typeof (raw as { toDate?: () => Date }).toDate === 'function'
+  ) {
+    return (raw as { toDate: () => Date }).toDate().toISOString().slice(0, 10);
+  }
+  return new Date().toISOString().slice(0, 10);
+}
+
 export function HomePage() {
   const {
     lang,
     t,
+    user,
     siteContent,
     contactInfo,
     servicesList,
     officesList,
     noticesList,
+    statisticsList,
     getUserAuthHeaders,
   } = useApp();
   const elderlyImageUrl = siteContent.media?.elderlyImageUrl || '';
@@ -78,6 +93,36 @@ export function HomePage() {
           return;
         }
       }
+
+      if (user) {
+        const snap = await getDocs(
+          query(
+            collection(db, 'applications'),
+            where('applicantUid', '==', user.uid),
+            where('trackingCode', '==', code),
+            limit(1)
+          )
+        ).catch(() => null);
+        if (snap && !snap.empty) {
+          const d = snap.docs[0].data();
+          setQuickTrackResult({
+            applicationId: d.applicationId,
+            trackingCode: d.trackingCode,
+            applicantUid: d.applicantUid,
+            serviceId: d.serviceId,
+            officeId: d.officeId,
+            applicantName: d.applicantName,
+            division: d.division,
+            district: d.district,
+            status: d.status,
+            remarks: d.remarks,
+            submittedDateLabel: formatTrackDate(d.createdAt),
+            ...(d.formDetails ? { formDetails: d.formDetails } : {}),
+          });
+          return;
+        }
+      }
+
       const match = DEMO_TRACKING_RECORDS.find(
         (item) => item.trackingCode.toUpperCase() === code
       );
@@ -832,7 +877,7 @@ export function HomePage() {
             </div>
 
             <div className="space-y-3">
-              {DEMO_STATISTICS.slice(0, 4).map((stat) => (
+              {statisticsList.slice(0, 4).map((stat) => (
                 <div
                   key={stat.statId}
                   className="bg-white border border-emerald-900/10 rounded-lg px-4 py-3 flex items-center justify-between gap-4"

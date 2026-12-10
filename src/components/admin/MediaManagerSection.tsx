@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Image as ImageIcon,
   Upload,
@@ -82,14 +82,47 @@ export function MediaManagerSection({
   const [newBannerAltBn, setNewBannerAltBn] = useState('');
   const [newBannerAltEn, setNewBannerAltEn] = useState('');
 
-  // Local editable drafts for leadership cards so typing doesn't spam PUT requests
+  // Local editable drafts for gallery, news, and leadership cards so typing doesn't spam PUT requests
+  const [galleryDrafts, setGalleryDrafts] = useState<GalleryMediaItem[]>(
+    () => media.galleryItems || []
+  );
+  const isGalleryDirtyRef = useRef(false);
+
+  const [newsDrafts, setNewsDrafts] = useState<SiteNewsItem[]>(
+    () => media.newsEvents || []
+  );
+  const isNewsDirtyRef = useRef(false);
+
   const [leaderDrafts, setLeaderDrafts] = useState<SiteLeaderItem[]>(
     () => media.leadershipOfficials || []
   );
+  const isLeaderDirtyRef = useRef(false);
 
   useEffect(() => {
-    setLeaderDrafts(media.leadershipOfficials || []);
+    if (!isGalleryDirtyRef.current) {
+      setGalleryDrafts(media.galleryItems || []);
+    }
+  }, [media.galleryItems]);
+
+  useEffect(() => {
+    if (!isNewsDirtyRef.current) {
+      setNewsDrafts(media.newsEvents || []);
+    }
+  }, [media.newsEvents]);
+
+  useEffect(() => {
+    if (!isLeaderDirtyRef.current) {
+      setLeaderDrafts(media.leadershipOfficials || []);
+    }
   }, [media.leadershipOfficials]);
+
+  const buildMergedMedia = (overrides?: Partial<SiteMediaConfig>): SiteMediaConfig => ({
+    ...media,
+    galleryItems: galleryDrafts,
+    newsEvents: newsDrafts,
+    leadershipOfficials: leaderDrafts,
+    ...overrides,
+  });
 
   const uploadImageFile = async (file: File): Promise<string> => {
     if (!ALLOWED_MIME.includes(file.type.toLowerCase())) {
@@ -197,10 +230,9 @@ export function MediaManagerSection({
     try {
       const previousUrl = media[key];
       const uploadedUrl = await uploadImageFile(file);
-      const nextMedia: SiteMediaConfig = {
-        ...media,
+      const nextMedia = buildMergedMedia({
         [key]: uploadedUrl,
-      };
+      });
       await onUpdateAndSave(
         nextMedia,
         lang === 'bn' ? 'নতুন ছবি আপলোড ও সেভ হয়েছে।' : 'New image uploaded and saved.'
@@ -218,10 +250,9 @@ export function MediaManagerSection({
     setBusyKey(`slot-del-${key}`);
     try {
       const previousUrl = media[key];
-      const nextMedia: SiteMediaConfig = {
-        ...media,
+      const nextMedia = buildMergedMedia({
         [key]: '',
-      };
+      });
       await onUpdateAndSave(
         nextMedia,
         lang === 'bn' ? 'ছবিটি ওয়েবসাইট থেকে মুছে ফেলা হয়েছে।' : 'Image deleted from website.'
@@ -259,12 +290,11 @@ export function MediaManagerSection({
           newGalleryCaptionEn.trim() ||
           'Department of Social Services official activity photo',
       };
-      const nextMedia: SiteMediaConfig = {
-        ...media,
-        galleryItems: [newItem, ...(media.galleryItems || [])],
-      };
+      const nextGallery = [newItem, ...galleryDrafts];
+      setGalleryDrafts(nextGallery);
+      isGalleryDirtyRef.current = false;
       await onUpdateAndSave(
-        nextMedia,
+        buildMergedMedia({ galleryItems: nextGallery }),
         lang === 'bn'
           ? 'নতুন ছবি আপলোড করে গ্যালারিতে যুক্ত করা হয়েছে।'
           : 'New photo uploaded and added to gallery.'
@@ -285,13 +315,15 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`gal-up-${itemId}`);
     try {
-      const existingItem = (media.galleryItems || []).find((g) => g.id === itemId);
+      const existingItem = galleryDrafts.find((g) => g.id === itemId);
       const uploadedUrl = await uploadImageFile(file);
-      const nextGallery = (media.galleryItems || []).map((g) =>
+      const nextGallery = galleryDrafts.map((g) =>
         g.id === itemId ? { ...g, image: uploadedUrl } : g
       );
+      setGalleryDrafts(nextGallery);
+      isGalleryDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, galleryItems: nextGallery },
+        buildMergedMedia({ galleryItems: nextGallery }),
         lang === 'bn' ? 'গ্যালারির ছবি পরিবর্তন করা হয়েছে।' : 'Gallery image updated.'
       );
       await deleteUploadedFileIfOwned(existingItem?.image);
@@ -306,15 +338,34 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`gal-del-${itemId}`);
     try {
-      const existingItem = (media.galleryItems || []).find((g) => g.id === itemId);
-      const nextGallery = (media.galleryItems || []).filter((g) => g.id !== itemId);
+      const existingItem = galleryDrafts.find((g) => g.id === itemId);
+      const nextGallery = galleryDrafts.filter((g) => g.id !== itemId);
+      setGalleryDrafts(nextGallery);
+      isGalleryDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, galleryItems: nextGallery },
+        buildMergedMedia({ galleryItems: nextGallery }),
         lang === 'bn' ? 'গ্যালারি থেকে ছবি ডিলিট করা হয়েছে।' : 'Gallery image deleted.'
       );
       await deleteUploadedFileIfOwned(existingItem?.image);
     } catch (err) {
       onError(err instanceof Error ? err.message : 'Delete failed');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
+  const handleSaveGalleryEdits = async () => {
+    onError(null);
+    setBusyKey('gallery-save-text');
+    try {
+      isGalleryDirtyRef.current = false;
+      await onUpdateAndSave(
+        buildMergedMedia({ galleryItems: galleryDrafts }),
+        lang === 'bn' ? 'গ্যালারি তথ্য সংরক্ষিত হয়েছে।' : 'Gallery metadata saved.'
+      );
+    } catch (err) {
+      isGalleryDirtyRef.current = true;
+      onError(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setBusyKey(null);
     }
@@ -333,10 +384,9 @@ export function MediaManagerSection({
         altEn: newBannerAltEn.trim() || 'Notice & Campaign Banner',
       };
       await onUpdateAndSave(
-        {
-          ...media,
+        buildMergedMedia({
           noticeBanners: [newBanner, ...(media.noticeBanners || [])],
-        },
+        }),
         lang === 'bn' ? 'নতুন নোটিশ ব্যানার যুক্ত হয়েছে।' : 'New notice banner uploaded.'
       );
       setNewBannerAltBn('');
@@ -359,7 +409,7 @@ export function MediaManagerSection({
         b.id === bannerId ? { ...b, image: uploadedUrl } : b
       );
       await onUpdateAndSave(
-        { ...media, noticeBanners: nextBanners },
+        buildMergedMedia({ noticeBanners: nextBanners }),
         lang === 'bn' ? 'নোটিশ ব্যানার পরিবর্তন করা হয়েছে।' : 'Notice banner updated.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -377,7 +427,7 @@ export function MediaManagerSection({
       const existing = (media.noticeBanners || []).find((b) => b.id === bannerId);
       const nextBanners = (media.noticeBanners || []).filter((b) => b.id !== bannerId);
       await onUpdateAndSave(
-        { ...media, noticeBanners: nextBanners },
+        buildMergedMedia({ noticeBanners: nextBanners }),
         lang === 'bn' ? 'নোটিশ ব্যানার ডিলিট করা হয়েছে।' : 'Notice banner deleted.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -393,13 +443,15 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`news-up-${newsId}`);
     try {
-      const existing = (media.newsEvents || []).find((n) => n.id === newsId);
+      const existing = newsDrafts.find((n) => n.id === newsId);
       const uploadedUrl = await uploadImageFile(file);
-      const nextNews = (media.newsEvents || []).map((n) =>
+      const nextNews = newsDrafts.map((n) =>
         n.id === newsId ? { ...n, image: uploadedUrl } : n
       );
+      setNewsDrafts(nextNews);
+      isNewsDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, newsEvents: nextNews },
+        buildMergedMedia({ newsEvents: nextNews }),
         lang === 'bn' ? 'সংবাদের ছবি আপলোড হয়েছে।' : 'News image uploaded.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -414,12 +466,14 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`news-del-${newsId}`);
     try {
-      const existing = (media.newsEvents || []).find((n) => n.id === newsId);
-      const nextNews = (media.newsEvents || []).map((n) =>
+      const existing = newsDrafts.find((n) => n.id === newsId);
+      const nextNews = newsDrafts.map((n) =>
         n.id === newsId ? { ...n, image: '' } : n
       );
+      setNewsDrafts(nextNews);
+      isNewsDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, newsEvents: nextNews },
+        buildMergedMedia({ newsEvents: nextNews }),
         lang === 'bn' ? 'সংবাদের ছবি মুছে ফেলা হয়েছে।' : 'News image removed.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -430,19 +484,40 @@ export function MediaManagerSection({
     }
   };
 
+  const handleSaveNewsEdits = async () => {
+    onError(null);
+    setBusyKey('news-save-text');
+    try {
+      isNewsDirtyRef.current = false;
+      await onUpdateAndSave(
+        buildMergedMedia({ newsEvents: newsDrafts }),
+        lang === 'bn'
+          ? 'সংবাদ ও কার্যক্রমের তথ্য সংরক্ষিত হয়েছে।'
+          : 'News & events updates saved.'
+      );
+    } catch (err) {
+      isNewsDirtyRef.current = true;
+      onError(err instanceof Error ? err.message : 'Save failed');
+    } finally {
+      setBusyKey(null);
+    }
+  };
+
   const handleUploadLeaderPhoto = async (leaderId: string, file: File | null) => {
     if (!file) return;
     onError(null);
     setBusyKey(`leader-up-${leaderId}`);
     try {
-      const source = leaderDrafts.length > 0 ? leaderDrafts : media.leadershipOfficials || [];
+      const source = leaderDrafts;
       const existing = source.find((l) => l.id === leaderId);
       const uploadedUrl = await uploadImageFile(file);
       const nextLeaders = source.map((l) =>
         l.id === leaderId ? { ...l, image: uploadedUrl } : l
       );
+      setLeaderDrafts(nextLeaders);
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, leadershipOfficials: nextLeaders },
+        buildMergedMedia({ leadershipOfficials: nextLeaders }),
         lang === 'bn' ? 'কর্মকর্তার ছবি আপলোড ও সেভ হয়েছে।' : 'Official photo uploaded and saved.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -457,13 +532,15 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`leader-del-${leaderId}`);
     try {
-      const source = leaderDrafts.length > 0 ? leaderDrafts : media.leadershipOfficials || [];
+      const source = leaderDrafts;
       const existing = source.find((l) => l.id === leaderId);
       const nextLeaders = source.map((l) =>
         l.id === leaderId ? { ...l, image: '' } : l
       );
+      setLeaderDrafts(nextLeaders);
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, leadershipOfficials: nextLeaders },
+        buildMergedMedia({ leadershipOfficials: nextLeaders }),
         lang === 'bn' ? 'কর্মকর্তার ছবি মুছে ফেলা হয়েছে।' : 'Official photo deleted.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -478,11 +555,13 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey(`leader-card-del-${leaderId}`);
     try {
-      const source = leaderDrafts.length > 0 ? leaderDrafts : media.leadershipOfficials || [];
+      const source = leaderDrafts;
       const existing = source.find((l) => l.id === leaderId);
       const nextLeaders = source.filter((l) => l.id !== leaderId);
+      setLeaderDrafts(nextLeaders);
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, leadershipOfficials: nextLeaders },
+        buildMergedMedia({ leadershipOfficials: nextLeaders }),
         lang === 'bn' ? 'কর্মকর্তার কার্ডটি মুছে ফেলা হয়েছে।' : 'Official card removed.'
       );
       await deleteUploadedFileIfOwned(existing?.image);
@@ -497,13 +576,15 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey('leader-save-text');
     try {
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
-        { ...media, leadershipOfficials: leaderDrafts },
+        buildMergedMedia({ leadershipOfficials: leaderDrafts }),
         lang === 'bn'
           ? 'নেতৃত্ব ও কর্মকর্তাবৃন্দের তথ্য সংরক্ষিত হয়েছে।'
           : 'Leadership details saved.'
       );
     } catch (err) {
+      isLeaderDirtyRef.current = true;
       onError(err instanceof Error ? err.message : 'Save failed');
     } finally {
       setBusyKey(null);
@@ -520,10 +601,10 @@ export function MediaManagerSection({
         media.elderlyImageUrl,
         media.digitalImageUrl,
         media.officerAvatarUrl,
-        ...(media.galleryItems || []).map((g) => g.image),
+        ...galleryDrafts.map((g) => g.image),
         ...(media.noticeBanners || []).map((b) => b.image),
-        ...(media.newsEvents || []).map((n) => n.image),
-        ...(media.leadershipOfficials || []).map((l) => l.image),
+        ...newsDrafts.map((n) => n.image),
+        ...leaderDrafts.map((l) => l.image),
       ];
       const nextMedia: SiteMediaConfig = {
         brandLogoUrl: '',
@@ -531,11 +612,17 @@ export function MediaManagerSection({
         elderlyImageUrl: '',
         digitalImageUrl: '',
         officerAvatarUrl: '',
-        newsEvents: (media.newsEvents || []).map((n) => ({ ...n, image: '' })),
+        newsEvents: newsDrafts.map((n) => ({ ...n, image: '' })),
         galleryItems: [],
         noticeBanners: [],
-        leadershipOfficials: (media.leadershipOfficials || []).map((l) => ({ ...l, image: '' })),
+        leadershipOfficials: leaderDrafts.map((l) => ({ ...l, image: '' })),
       };
+      setGalleryDrafts([]);
+      setNewsDrafts(nextMedia.newsEvents);
+      setLeaderDrafts(nextMedia.leadershipOfficials);
+      isGalleryDirtyRef.current = false;
+      isNewsDirtyRef.current = false;
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
         nextMedia,
         lang === 'bn'
@@ -555,14 +642,21 @@ export function MediaManagerSection({
     onError(null);
     setBusyKey('reset-defaults');
     try {
+      const defaults: SiteMediaConfig = {
+        ...DEFAULT_SITE_CONTENT.media,
+        newsEvents: DEFAULT_SITE_CONTENT.media.newsEvents.map((n) => ({ ...n })),
+        galleryItems: DEFAULT_SITE_CONTENT.media.galleryItems.map((g) => ({ ...g })),
+        noticeBanners: DEFAULT_SITE_CONTENT.media.noticeBanners.map((b) => ({ ...b })),
+        leadershipOfficials: DEFAULT_SITE_CONTENT.media.leadershipOfficials.map((l) => ({ ...l })),
+      };
+      setGalleryDrafts(defaults.galleryItems);
+      setNewsDrafts(defaults.newsEvents);
+      setLeaderDrafts(defaults.leadershipOfficials);
+      isGalleryDirtyRef.current = false;
+      isNewsDirtyRef.current = false;
+      isLeaderDirtyRef.current = false;
       await onUpdateAndSave(
-        {
-          ...DEFAULT_SITE_CONTENT.media,
-          newsEvents: DEFAULT_SITE_CONTENT.media.newsEvents.map((n) => ({ ...n })),
-          galleryItems: DEFAULT_SITE_CONTENT.media.galleryItems.map((g) => ({ ...g })),
-          noticeBanners: DEFAULT_SITE_CONTENT.media.noticeBanners.map((b) => ({ ...b })),
-          leadershipOfficials: DEFAULT_SITE_CONTENT.media.leadershipOfficials.map((l) => ({ ...l })),
-        },
+        defaults,
         lang === 'bn'
           ? 'ডিফল্ট ছবিগুলো পুনরায় ফিরিয়ে আনা হয়েছে।'
           : 'Default website images restored.'
@@ -759,8 +853,8 @@ export function MediaManagerSection({
           <div>
             <h2 className="text-base font-bold text-[#263B30]">
               {lang === 'bn'
-                ? `২. প্রচারণা ও কার্যক্রম গ্যালারি (${(media.galleryItems || []).length}টি ছবি)`
-                : `2. Campaign & Activities Gallery (${(media.galleryItems || []).length} Photos)`}
+                ? `২. প্রচারণা ও কার্যক্রম গ্যালারি (${galleryDrafts.length}টি ছবি)`
+                : `2. Campaign & Activities Gallery (${galleryDrafts.length} Photos)`}
             </h2>
             <p className="text-xs text-[#263B30]/70 mt-0.5">
               {lang === 'bn'
@@ -768,14 +862,18 @@ export function MediaManagerSection({
                 : 'Delete, replace, or upload new photos to the homepage activities gallery.'}
             </p>
           </div>
-          {(media.galleryItems || []).length > 0 && (
+          {galleryDrafts.length > 0 && (
             <button
               type="button"
               disabled={isBusy}
-              onClick={() => onUpdateAndSave(media, lang === 'bn' ? 'গ্যালারি তথ্য সংরক্ষিত হয়েছে।' : 'Gallery metadata saved.')}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100"
+              onClick={handleSaveGalleryEdits}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 disabled:opacity-60"
             >
-              <Save className="w-3.5 h-3.5" />
+              {busyKey === 'gallery-save-text' ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Save className="w-3.5 h-3.5" />
+              )}
               <span>{lang === 'bn' ? 'লেখা পরিবর্তন সেভ' : 'Save Text Edits'}</span>
             </button>
           )}
@@ -877,7 +975,7 @@ export function MediaManagerSection({
           </div>
         </div>
 
-        {(media.galleryItems || []).length === 0 ? (
+        {galleryDrafts.length === 0 ? (
           <div className="bg-[#F7FAF8] border border-emerald-900/10 rounded-xl p-8 text-center text-xs text-[#263B30]/65">
             {lang === 'bn'
               ? 'গ্যালারিতে কোনো ছবি নেই। উপরের ফরম থেকে নতুন ছবি আপলোড করুন।'
@@ -885,9 +983,19 @@ export function MediaManagerSection({
           </div>
         ) : (
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {(media.galleryItems || []).map((item) => {
+            {galleryDrafts.map((item) => {
               const replacing = busyKey === `gal-up-${item.id}`;
               const deleting = busyKey === `gal-del-${item.id}`;
+              const updateGalleryField = <K extends keyof GalleryMediaItem>(
+                field: K,
+                value: GalleryMediaItem[K]
+              ) => {
+                isGalleryDirtyRef.current = true;
+                setGalleryDrafts((prev) =>
+                  prev.map((g) => (g.id === item.id ? { ...g, [field]: value } : g))
+                );
+              };
+
               return (
                 <div
                   key={item.id}
@@ -907,22 +1015,44 @@ export function MediaManagerSection({
                       <input
                         type="text"
                         value={lang === 'bn' ? item.titleBn : item.titleEn}
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const nextGallery = (media.galleryItems || []).map((g) =>
-                            g.id === item.id
-                              ? lang === 'bn'
-                                ? { ...g, titleBn: val }
-                                : { ...g, titleEn: val }
-                              : g
-                          );
-                          void onUpdateAndSave({ ...media, galleryItems: nextGallery });
-                        }}
+                        onChange={(e) =>
+                          updateGalleryField(
+                            lang === 'bn' ? 'titleBn' : 'titleEn',
+                            e.target.value
+                          )
+                        }
+                        placeholder={lang === 'bn' ? 'ছবির শিরোনাম' : 'Photo Title'}
                         className="w-full px-2.5 py-1 rounded border border-emerald-900/15 bg-white text-xs font-semibold text-[#263B30]"
                       />
-                      <div className="flex items-center justify-between text-[11px] text-[#263B30]/60 font-mono">
-                        <span>{item.date}</span>
-                        <span>{item.fit}</span>
+                      <input
+                        type="text"
+                        value={lang === 'bn' ? item.tagBn : item.tagEn}
+                        onChange={(e) =>
+                          updateGalleryField(
+                            lang === 'bn' ? 'tagBn' : 'tagEn',
+                            e.target.value
+                          )
+                        }
+                        placeholder={lang === 'bn' ? 'ট্যাগ' : 'Tag'}
+                        className="w-full px-2.5 py-1 rounded border border-emerald-900/15 bg-white text-[11px] text-[#263B30]/80"
+                      />
+                      <div className="flex items-center gap-1.5 text-[11px] text-[#263B30]/75">
+                        <input
+                          type="date"
+                          value={item.date}
+                          onChange={(e) => updateGalleryField('date', e.target.value)}
+                          className="flex-1 min-w-0 px-2 py-1 rounded border border-emerald-900/15 bg-white font-mono text-[11px]"
+                        />
+                        <select
+                          value={item.fit}
+                          onChange={(e) =>
+                            updateGalleryField('fit', e.target.value as 'cover' | 'contain')
+                          }
+                          className="px-1.5 py-1 rounded border border-emerald-900/15 bg-white text-[11px]"
+                        >
+                          <option value="cover">{lang === 'bn' ? 'পূর্ণ ফ্রেম' : 'Cover'}</option>
+                          <option value="contain">{lang === 'bn' ? 'পোস্টার' : 'Poster'}</option>
+                        </select>
                       </div>
                     </div>
                   </div>
@@ -1115,46 +1245,72 @@ export function MediaManagerSection({
             </h2>
             <p className="text-xs text-[#263B30]/70 mt-0.5">
               {lang === 'bn'
-                ? 'হোমপেজের সংবাদ কার্ডগুলোর ছবি বদলান অথবা ডিলিট করুন।'
-                : 'Replace or remove images on the homepage News & Events cards.'}
+                ? 'হোমপেজের সংবাদ কার্ডগুলোর শিরোনাম, সারসংক্ষেপ, তারিখ ও ছবি পরিবর্তন বা ডিলিট করুন।'
+                : 'Edit titles, summaries, dates, or replace/remove images on homepage News & Events cards.'}
             </p>
           </div>
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={() => {
-              const newItem: SiteNewsItem = {
-                id: `news-${Date.now()}`,
-                date: new Date().toISOString().slice(0, 10),
-                titleBn: 'নতুন সংবাদ বা কার্যক্রম',
-                titleEn: 'New Activity Update',
-                summaryBn: 'সংক্ষিপ্ত বিবরণ এখানে লিখুন।',
-                summaryEn: 'Enter brief news summary here.',
-                image: '',
-              };
-              void onUpdateAndSave(
-                { ...media, newsEvents: [newItem, ...(media.newsEvents || [])] },
-                lang === 'bn' ? 'নতুন সংবাদ কার্ড যুক্ত হয়েছে।' : 'New news card added.'
-              );
-            }}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100"
-          >
-            <Plus className="w-3.5 h-3.5" />
-            <span>{lang === 'bn' ? 'নতুন সংবাদ কার্ড' : 'Add News Card'}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            {newsDrafts.length > 0 && (
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleSaveNewsEdits}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#16834A] text-white text-xs font-semibold hover:bg-[#126B3C] disabled:opacity-60"
+              >
+                {busyKey === 'news-save-text' ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Save className="w-3.5 h-3.5" />
+                )}
+                <span>{lang === 'bn' ? 'সংবাদ তথ্য সেভ' : 'Save News Edits'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => {
+                const newItem: SiteNewsItem = {
+                  id: `news-${Date.now()}`,
+                  date: new Date().toISOString().slice(0, 10),
+                  titleBn: 'নতুন সংবাদ বা কার্যক্রম',
+                  titleEn: 'New Activity Update',
+                  summaryBn: 'সংক্ষিপ্ত বিবরণ এখানে লিখুন।',
+                  summaryEn: 'Enter brief news summary here.',
+                  image: '',
+                };
+                const nextNews = [newItem, ...newsDrafts];
+                setNewsDrafts(nextNews);
+                isNewsDirtyRef.current = false;
+                void onUpdateAndSave(
+                  buildMergedMedia({ newsEvents: nextNews }),
+                  lang === 'bn' ? 'নতুন সংবাদ কার্ড যুক্ত হয়েছে।' : 'New news card added.'
+                );
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 disabled:opacity-60"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>{lang === 'bn' ? 'নতুন সংবাদ কার্ড' : 'Add News Card'}</span>
+            </button>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {(media.newsEvents || []).map((news) => {
+          {newsDrafts.map((news) => {
             const uploading = busyKey === `news-up-${news.id}`;
             const deleting = busyKey === `news-del-${news.id}`;
+            const updateNewsField = (field: keyof SiteNewsItem, value: string) => {
+              isNewsDirtyRef.current = true;
+              setNewsDrafts((prev) =>
+                prev.map((n) => (n.id === news.id ? { ...n, [field]: value } : n))
+              );
+            };
             return (
               <div
                 key={news.id}
                 className="bg-[#F7FAF8] border border-emerald-900/10 rounded-xl p-4 space-y-3"
               >
                 <div className="flex items-start gap-3">
-                  <div className="w-28 h-20 rounded-lg bg-white border border-emerald-900/10 overflow-hidden shrink-0 flex items-center justify-center">
+                  <div className="w-28 h-24 rounded-lg bg-white border border-emerald-900/10 overflow-hidden shrink-0 flex items-center justify-center">
                     {news.image ? (
                       <SafeImage
                         src={news.image}
@@ -1165,11 +1321,37 @@ export function MediaManagerSection({
                       <ImageOff className="w-5 h-5 text-[#263B30]/40" />
                     )}
                   </div>
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="text-[11px] font-mono text-[#263B30]/60">{news.date}</div>
-                    <div className="text-xs font-bold text-[#263B30] line-clamp-2">
-                      {lang === 'bn' ? news.titleBn : news.titleEn}
-                    </div>
+                  <div className="flex-1 min-w-0 space-y-2">
+                    <input
+                      type="date"
+                      value={news.date}
+                      onChange={(e) => updateNewsField('date', e.target.value)}
+                      className="px-2 py-1 rounded border border-emerald-900/15 bg-white text-[11px] font-mono text-[#263B30]"
+                    />
+                    <input
+                      type="text"
+                      value={lang === 'bn' ? news.titleBn : news.titleEn}
+                      onChange={(e) =>
+                        updateNewsField(
+                          lang === 'bn' ? 'titleBn' : 'titleEn',
+                          e.target.value
+                        )
+                      }
+                      placeholder={lang === 'bn' ? 'সংবাদের শিরোনাম' : 'News Headline'}
+                      className="w-full px-2.5 py-1 rounded border border-emerald-900/15 bg-white text-xs font-bold text-[#263B30]"
+                    />
+                    <textarea
+                      rows={2}
+                      value={lang === 'bn' ? news.summaryBn : news.summaryEn}
+                      onChange={(e) =>
+                        updateNewsField(
+                          lang === 'bn' ? 'summaryBn' : 'summaryEn',
+                          e.target.value
+                        )
+                      }
+                      placeholder={lang === 'bn' ? 'সংক্ষিপ্ত বিবরণ' : 'Brief summary'}
+                      className="w-full px-2.5 py-1 rounded border border-emerald-900/15 bg-white text-xs text-[#263B30]/85"
+                    />
                   </div>
                 </div>
                 <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-emerald-900/10">
@@ -1214,11 +1396,11 @@ export function MediaManagerSection({
                     disabled={isBusy}
                     onClick={() => {
                       const prevImg = news.image;
-                      const nextNews = (media.newsEvents || []).filter(
-                        (n) => n.id !== news.id
-                      );
+                      const nextNews = newsDrafts.filter((n) => n.id !== news.id);
+                      setNewsDrafts(nextNews);
+                      isNewsDirtyRef.current = false;
                       void onUpdateAndSave(
-                        { ...media, newsEvents: nextNews },
+                        buildMergedMedia({ newsEvents: nextNews }),
                         lang === 'bn' ? 'সংবাদ কার্ডটি মুছে ফেলা হয়েছে।' : 'News card deleted.'
                       ).then(() => deleteUploadedFileIfOwned(prevImg));
                     }}
@@ -1278,8 +1460,11 @@ export function MediaManagerSection({
                   bioEn: 'Brief profile and responsibilities.',
                   image: '',
                 };
+                const nextLeaders = [...leaderDrafts, newLeader];
+                setLeaderDrafts(nextLeaders);
+                isLeaderDirtyRef.current = false;
                 void onUpdateAndSave(
-                  { ...media, leadershipOfficials: [...leaderDrafts, newLeader] },
+                  buildMergedMedia({ leadershipOfficials: nextLeaders }),
                   lang === 'bn' ? 'নতুন কর্মকর্তার কার্ড যুক্ত হয়েছে।' : 'New official card added.'
                 );
               }}
@@ -1305,6 +1490,7 @@ export function MediaManagerSection({
               const deletingCard = busyKey === `leader-card-del-${leader.id}`;
 
               const updateField = (field: keyof SiteLeaderItem, value: string) => {
+                isLeaderDirtyRef.current = true;
                 setLeaderDrafts((prev) =>
                   prev.map((item) => (item.id === leader.id ? { ...item, [field]: value } : item))
                 );

@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
@@ -23,6 +23,9 @@ interface BangladeshServiceMap3DProps {
 const _tmpVec3 = new THREE.Vector3();
 const _tmpTargetVec = new THREE.Vector3();
 const _tmpCamGoal = new THREE.Vector3();
+const _tmpScaleVec = new THREE.Vector3();
+const _tmpQuat = new THREE.Quaternion();
+const _tmpMatrix = new THREE.Matrix4();
 
 function detectSoftwareWebGL(): boolean {
   try {
@@ -56,7 +59,7 @@ function normalizeExtrudeUVs(geometry: THREE.BufferGeometry) {
 }
 
 function createTerrainCanvasTexture(maxAnisotropy: number): THREE.CanvasTexture {
-  const size = 1024;
+  const size = 512;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -83,7 +86,7 @@ function createTerrainCanvasTexture(maxAnisotropy: number): THREE.CanvasTexture 
       const grad = ctx.createRadialGradient(
         z.cx * size,
         z.cy * size,
-        10,
+        5,
         z.cx * size,
         z.cy * size,
         z.r * size
@@ -96,8 +99,8 @@ function createTerrainCanvasTexture(maxAnisotropy: number): THREE.CanvasTexture 
 
     // Subtle cartographic graticule grid lines
     ctx.strokeStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.lineWidth = 1.25;
-    for (let step = 64; step < size; step += 64) {
+    ctx.lineWidth = 1;
+    for (let step = 32; step < size; step += 32) {
       ctx.beginPath();
       ctx.moveTo(step, 0);
       ctx.lineTo(step, size);
@@ -123,7 +126,6 @@ function createTerrainCanvasTexture(maxAnisotropy: number): THREE.CanvasTexture 
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
     for (const river of BANGLADESH_RIVER_PATHS) {
-      // Soft outer river bed glow
       ctx.beginPath();
       river.forEach(([lon, lat], idx) => {
         const pt = toCanvasPt(lon, lat);
@@ -131,25 +133,24 @@ function createTerrainCanvasTexture(maxAnisotropy: number): THREE.CanvasTexture 
         else ctx.lineTo(pt.cx, pt.cy);
       });
       ctx.strokeStyle = 'rgba(153, 246, 228, 0.24)';
-      ctx.lineWidth = 14;
+      ctx.lineWidth = 7;
       ctx.stroke();
 
-      // Inner bright waterway thread
       ctx.strokeStyle = 'rgba(186, 230, 253, 0.65)';
-      ctx.lineWidth = 4.5;
+      ctx.lineWidth = 2.5;
       ctx.stroke();
     }
   }
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
-  tex.anisotropy = Math.max(1, maxAnisotropy);
+  tex.anisotropy = Math.max(1, Math.min(maxAnisotropy, 4));
   tex.needsUpdate = true;
   return tex;
 }
 
 function createContactShadowTexture(): THREE.CanvasTexture {
-  const size = 256;
+  const size = 128;
   const canvas = document.createElement('canvas');
   canvas.width = size;
   canvas.height = size;
@@ -158,7 +159,7 @@ function createContactShadowTexture(): THREE.CanvasTexture {
     const grad = ctx.createRadialGradient(
       size / 2,
       size / 2,
-      12,
+      6,
       size / 2,
       size / 2,
       size / 2
@@ -230,736 +231,806 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
     const container = mountRef.current;
     if (!container) return;
 
-    const prefersReducedMotion =
-      typeof window !== 'undefined' &&
-      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const isSoftwareGl = detectSoftwareWebGL();
+    let disposed = false;
+    let initRafId = 0;
+    let cleanupScene: (() => void) | null = null;
 
-    let renderer: THREE.WebGLRenderer;
-    try {
-      renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        powerPreference: 'high-performance',
-      });
-    } catch {
-      setWebGlUnavailable(true);
-      return;
-    }
+    const initScene = () => {
+      if (disposed || !mountRef.current) return () => {};
 
-    const canvas = renderer.domElement;
-    canvas.style.position = 'absolute';
-    canvas.style.inset = '0';
-    canvas.style.display = 'block';
-    canvas.style.width = '100%';
-    canvas.style.height = '100%';
-    container.innerHTML = '';
-    container.appendChild(canvas);
+      const prefersReducedMotion =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+      const isSoftwareGl = detectSoftwareWebGL();
 
-    renderer.outputColorSpace = THREE.SRGBColorSpace;
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.08;
-    renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
-    renderer.shadowMap.enabled = !isSoftwareGl;
-    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+      let renderer: THREE.WebGLRenderer;
+      try {
+        renderer = new THREE.WebGLRenderer({
+          antialias: !isSoftwareGl,
+          powerPreference: 'high-performance',
+        });
+      } catch {
+        setWebGlUnavailable(true);
+        return () => {};
+      }
 
-    const initWidth = Math.max(container.clientWidth, 320);
-    const initHeight = Math.max(container.clientHeight, 320);
-    renderer.setSize(initWidth, initHeight, false);
+      const canvas = renderer.domElement;
+      canvas.style.position = 'absolute';
+      canvas.style.inset = '0';
+      canvas.style.display = 'block';
+      canvas.style.width = '100%';
+      canvas.style.height = '100%';
+      container.innerHTML = '';
+      container.appendChild(canvas);
 
-    // Scene & Studio Environment
-    const scene = new THREE.Scene();
-    scene.background = new THREE.Color(0xeaf5ee);
-    scene.fog = new THREE.FogExp2(0xeaf5ee, 0.022);
+      renderer.outputColorSpace = THREE.SRGBColorSpace;
+      renderer.toneMapping = THREE.ACESFilmicToneMapping;
+      renderer.toneMappingExposure = 1.08;
+      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
+      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.shadowMap.type = THREE.PCFShadowMap;
 
-    const pmremGenerator = new THREE.PMREMGenerator(renderer);
-    const roomEnv = new RoomEnvironment();
-    const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
-    scene.environment = envTarget.texture;
-    roomEnv.dispose();
-    pmremGenerator.dispose();
+      const initWidth = Math.max(container.clientWidth, 320);
+      const initHeight = Math.max(container.clientHeight, 320);
+      renderer.setSize(initWidth, initHeight, false);
 
-    // Camera & OrbitControls
-    const camera = new THREE.PerspectiveCamera(40, initWidth / initHeight, 0.1, 80);
-    const defaultCamPos = new THREE.Vector3(0.45, 7.2, 6.75);
-    const defaultTarget = new THREE.Vector3(0, 0.25, 0.15);
-    camera.position.copy(defaultCamPos);
+      // Scene & Studio Environment
+      const scene = new THREE.Scene();
+      scene.background = new THREE.Color(0xeaf5ee);
+      scene.fog = new THREE.FogExp2(0xeaf5ee, 0.022);
 
-    const controls = new OrbitControls(camera, canvas);
-    controls.target.copy(defaultTarget);
-    controls.enableDamping = !isSoftwareGl;
-    controls.dampingFactor = 0.06;
-    controls.enablePan = false;
-    controls.minDistance = 4.5;
-    controls.maxDistance = 12.2;
-    controls.minPolarAngle = 0.26;
-    controls.maxPolarAngle = 1.24;
-    controls.autoRotate = false;
-    controls.update();
+      const pmremGenerator = new THREE.PMREMGenerator(renderer);
+      const roomEnv = new RoomEnvironment();
+      const envTarget = pmremGenerator.fromScene(roomEnv, 0.04);
+      scene.environment = envTarget.texture;
+      roomEnv.dispose();
+      pmremGenerator.dispose();
 
-    // Three-point studio lighting rig
-    const hemiLight = new THREE.HemisphereLight(0xf4fbf7, 0x244c37, 1.05);
-    scene.add(hemiLight);
+      // Camera & OrbitControls
+      const camera = new THREE.PerspectiveCamera(40, initWidth / initHeight, 0.1, 80);
+      const defaultCamPos = new THREE.Vector3(0.45, 7.2, 6.75);
+      const defaultTarget = new THREE.Vector3(0, 0.25, 0.15);
+      camera.position.copy(defaultCamPos);
 
-    const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.85);
-    keyLight.position.set(7.2, 11.2, 6.4);
-    keyLight.castShadow = !isSoftwareGl;
-    keyLight.shadow.mapSize.width = 1024;
-    keyLight.shadow.mapSize.height = 1024;
-    keyLight.shadow.camera.near = 1;
-    keyLight.shadow.camera.far = 32;
-    const shadowBound = 6.2;
-    keyLight.shadow.camera.left = -shadowBound;
-    keyLight.shadow.camera.right = shadowBound;
-    keyLight.shadow.camera.top = shadowBound;
-    keyLight.shadow.camera.bottom = -shadowBound;
-    keyLight.shadow.bias = -0.0005;
-    keyLight.shadow.normalBias = 0.02;
-    scene.add(keyLight);
+      const controls = new OrbitControls(camera, canvas);
+      controls.target.copy(defaultTarget);
+      controls.enableDamping = !isSoftwareGl;
+      controls.dampingFactor = 0.06;
+      controls.enablePan = false;
+      controls.minDistance = 4.5;
+      controls.maxDistance = 12.2;
+      controls.minPolarAngle = 0.26;
+      controls.maxPolarAngle = 1.24;
+      controls.autoRotate = false;
+      controls.update();
 
-    const rimLight = new THREE.DirectionalLight(0x99f6e4, 0.72);
-    rimLight.position.set(-7.5, 5.5, -7.2);
-    scene.add(rimLight);
+      // Three-point studio lighting rig
+      const hemiLight = new THREE.HemisphereLight(0xf4fbf7, 0x244c37, 1.05);
+      scene.add(hemiLight);
 
-    // Track disposable resources
-    const disposables: Array<{ dispose: () => void }> = [envTarget];
-    const track = <T extends { dispose: () => void }>(res: T): T => {
-      disposables.push(res);
-      return res;
-    };
+      const keyLight = new THREE.DirectionalLight(0xfff6e5, 1.85);
+      keyLight.position.set(7.2, 11.2, 6.4);
+      keyLight.castShadow = !isSoftwareGl;
+      keyLight.shadow.mapSize.width = 512;
+      keyLight.shadow.mapSize.height = 512;
+      keyLight.shadow.camera.near = 1;
+      keyLight.shadow.camera.far = 32;
+      const shadowBound = 6.2;
+      keyLight.shadow.camera.left = -shadowBound;
+      keyLight.shadow.camera.right = shadowBound;
+      keyLight.shadow.camera.top = shadowBound;
+      keyLight.shadow.camera.bottom = -shadowBound;
+      keyLight.shadow.bias = -0.0005;
+      keyLight.shadow.normalBias = 0.02;
+      scene.add(keyLight);
 
-    // Root map group for subtle idle motion
-    const mapRoot = new THREE.Group();
-    scene.add(mapRoot);
+      const rimLight = new THREE.DirectionalLight(0x99f6e4, 0.72);
+      rimLight.position.set(-7.5, 5.5, -7.2);
+      scene.add(rimLight);
 
-    // 1. Contact Shadow Plane (prevents floating appearance)
-    const contactTex = track(createContactShadowTexture());
-    const contactGeo = track(new THREE.PlaneGeometry(11.4, 11.4));
-    const contactMat = track(
-      new THREE.MeshBasicMaterial({
-        map: contactTex,
-        transparent: true,
-        depthWrite: false,
-        opacity: 0.55,
-      })
-    );
-    const contactMesh = new THREE.Mesh(contactGeo, contactMat);
-    contactMesh.rotation.x = -Math.PI / 2;
-    contactMesh.position.y = -0.25;
-    mapRoot.add(contactMesh);
+      // Track disposable resources
+      const disposables: Array<{ dispose: () => void }> = [envTarget];
+      const track = <T extends { dispose: () => void }>(res: T): T => {
+        disposables.push(res);
+        return res;
+      };
 
-    // 2. Grounded Architectural Pedestal + Coastal Basin
-    const plinthGroup = new THREE.Group();
-    const plinthGeo = track(new THREE.CylinderGeometry(4.55, 4.78, 0.24, 64));
-    const plinthMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xd9ebe0,
-        roughness: 0.74,
-        metalness: 0.08,
-      })
-    );
-    const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
-    plinthMesh.position.y = -0.12;
-    plinthMesh.receiveShadow = !isSoftwareGl;
-    plinthGroup.add(plinthMesh);
+      // Root map group for subtle idle motion
+      const mapRoot = new THREE.Group();
+      scene.add(mapRoot);
 
-    const brassTrimGeo = track(new THREE.CylinderGeometry(4.58, 4.58, 0.04, 64, 1, true));
-    const brassTrimMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xd4a448,
-        roughness: 0.24,
-        metalness: 0.86,
-        side: THREE.DoubleSide,
-      })
-    );
-    const brassTrim = new THREE.Mesh(brassTrimGeo, brassTrimMat);
-    brassTrim.position.y = -0.01;
-    plinthGroup.add(brassTrim);
-
-    // Bay of Bengal shallow coastal water plate
-    const waterGeo = track(new THREE.CylinderGeometry(4.32, 4.32, 0.03, 64));
-    const waterMat = track(
-      new THREE.MeshPhysicalMaterial({
-        color: 0xbfe2d8,
-        roughness: 0.22,
-        metalness: 0.14,
-        clearcoat: 0.65,
-        clearcoatRoughness: 0.18,
-      })
-    );
-    const waterMesh = new THREE.Mesh(waterGeo, waterMat);
-    waterMesh.position.y = 0.015;
-    waterMesh.receiveShadow = !isSoftwareGl;
-    plinthGroup.add(waterMesh);
-
-    // Subtle compass rings on basin
-    const compassMat = track(
-      new THREE.MeshBasicMaterial({
-        color: 0x16834a,
-        transparent: true,
-        opacity: 0.16,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
-    for (const r of [2.6, 3.65, 4.18]) {
-      const ringGeo = track(new THREE.RingGeometry(r, r + 0.018, 64));
-      const ring = new THREE.Mesh(ringGeo, compassMat);
-      ring.rotation.x = -Math.PI / 2;
-      ring.position.y = 0.035;
-      plinthGroup.add(ring);
-    }
-
-    mapRoot.add(plinthGroup);
-
-    // 3. Extruded Bangladesh Mainland & Delta Islands
-    const maxAniso = renderer.capabilities.getMaxAnisotropy();
-    const terrainTex = track(createTerrainCanvasTexture(maxAniso));
-    const terrainTopMat = track(
-      new THREE.MeshStandardMaterial({
-        map: terrainTex,
-        roughness: 0.44,
-        metalness: 0.06,
-      })
-    );
-    const terrainSideMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x114f31,
-        roughness: 0.62,
-        metalness: 0.18,
-      })
-    );
-
-    const extrudeSettings: THREE.ExtrudeGeometryOptions = {
-      depth: 0.34,
-      bevelEnabled: true,
-      bevelThickness: 0.045,
-      bevelSize: 0.035,
-      bevelSegments: 2,
-      curveSegments: 8,
-    };
-
-    const mainlandShape = buildShapeFromLonLat(BANGLADESH_MAINLAND_COORDS);
-    const mainlandGeo = track(new THREE.ExtrudeGeometry(mainlandShape, extrudeSettings));
-    normalizeExtrudeUVs(mainlandGeo);
-    mainlandGeo.rotateX(-Math.PI / 2);
-    mainlandGeo.computeVertexNormals();
-
-    const mainlandMesh = new THREE.Mesh(mainlandGeo, [terrainTopMat, terrainSideMat]);
-    mainlandMesh.position.y = 0.03;
-    mainlandMesh.castShadow = !isSoftwareGl;
-    mainlandMesh.receiveShadow = !isSoftwareGl;
-    mapRoot.add(mainlandMesh);
-
-    // Coastal delta islands (Bhola, Hatiya, Sandwip)
-    for (const islandCoords of BANGLADESH_ISLAND_POLYGONS) {
-      const islandShape = buildShapeFromLonLat(islandCoords);
-      const islandGeo = track(
-        new THREE.ExtrudeGeometry(islandShape, {
-          ...extrudeSettings,
-          depth: 0.28,
-          bevelSize: 0.02,
-          bevelThickness: 0.03,
-        })
-      );
-      normalizeExtrudeUVs(islandGeo);
-      islandGeo.rotateX(-Math.PI / 2);
-      islandGeo.computeVertexNormals();
-      const islandMesh = new THREE.Mesh(islandGeo, [terrainTopMat, terrainSideMat]);
-      islandMesh.position.y = 0.03;
-      islandMesh.castShadow = !isSoftwareGl;
-      islandMesh.receiveShadow = !isSoftwareGl;
-      mapRoot.add(islandMesh);
-    }
-
-    // Elevated Gold International Perimeter Line
-    const borderPoints = BANGLADESH_MAINLAND_COORDS.map(([lon, lat]) => {
-      const { x, z } = latLonToWorldXZ(lon, lat);
-      return new THREE.Vector3(x, 0.425, z);
-    });
-    const borderGeo = track(new THREE.BufferGeometry().setFromPoints(borderPoints));
-    const borderMat = track(
-      new THREE.LineBasicMaterial({
-        color: 0xf4c95d,
-        transparent: true,
-        opacity: 0.9,
-      })
-    );
-    const borderLoop = new THREE.LineLoop(borderGeo, borderMat);
-    mapRoot.add(borderLoop);
-
-    // 4. Service Hub Towers, Trajectory Arcs & Traveling Delivery Pulses
-    const surfaceY = 0.415;
-    const hubNode = BANGLADESH_SERVICE_NODES[0];
-    const hubXZ = latLonToWorldXZ(hubNode.lon, hubNode.lat);
-    const hubOrigin = new THREE.Vector3(hubXZ.x, surfaceY + 0.56, hubXZ.z);
-
-    interface AnimatedRoute {
-      nodeId: string;
-      curve: THREE.QuadraticBezierCurve3;
-      packets: Array<{ mesh: THREE.Mesh; offset: number; speed: number }>;
-      rippleMesh: THREE.Mesh;
-      rippleMat: THREE.MeshBasicMaterial;
-      crownMat: THREE.MeshStandardMaterial;
-      towerGroup: THREE.Group;
-      worldPos: THREE.Vector3;
-    }
-
-    const animatedRoutes: AnimatedRoute[] = [];
-    const hitTargets: THREE.Mesh[] = [];
-    const nodeGroups = new Map<string, { pos: THREE.Vector3; crownMat: THREE.MeshStandardMaterial }>();
-
-    // Shared geometries for regional service towers & packets
-    const padGeo = track(new THREE.CylinderGeometry(0.14, 0.17, 0.04, 24));
-    const crownGeo = track(new THREE.SphereGeometry(0.085, 20, 16));
-    const packetGeo = track(new THREE.SphereGeometry(0.055, 14, 12));
-    const rippleGeo = track(new THREE.RingGeometry(0.09, 0.135, 32));
-    const hitGeo = track(new THREE.CylinderGeometry(0.28, 0.28, 0.72, 12));
-    const hitMat = track(new THREE.MeshBasicMaterial({ visible: false }));
-
-    const collarBrassMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xd9a441,
-        roughness: 0.25,
-        metalness: 0.85,
-      })
-    );
-    const pillarMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xf8fafc,
-        roughness: 0.28,
-        metalness: 0.18,
-      })
-    );
-    const arcTubeMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0x34d399,
-        emissive: 0x059669,
-        emissiveIntensity: 0.55,
-        roughness: 0.3,
-        metalness: 0.1,
-        transparent: true,
-        opacity: 0.72,
-      })
-    );
-    const packetMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xfef08a,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 1.5,
-        roughness: 0.15,
-        metalness: 0.2,
-      })
-    );
-
-    // Build Dhaka Central Coordination Hub (3-part composite spire + orbital ring)
-    const hubGroup = new THREE.Group();
-    hubGroup.position.set(hubXZ.x, surfaceY, hubXZ.z);
-
-    const hubBaseMesh = new THREE.Mesh(
-      track(new THREE.CylinderGeometry(0.19, 0.24, 0.08, 32)),
-      collarBrassMat
-    );
-    hubBaseMesh.position.y = 0.04;
-    hubGroup.add(hubBaseMesh);
-
-    // Lathe spire profile
-    const spireProfile = [
-      new THREE.Vector2(0.0, 0.06),
-      new THREE.Vector2(0.11, 0.08),
-      new THREE.Vector2(0.075, 0.34),
-      new THREE.Vector2(0.055, 0.50),
-      new THREE.Vector2(0.0, 0.54),
-    ];
-    const hubSpireGeo = track(new THREE.LatheGeometry(spireProfile, 24));
-    const hubSpireMesh = new THREE.Mesh(
-      hubSpireGeo,
-      track(
-        new THREE.MeshStandardMaterial({
-          color: 0x16834a,
-          roughness: 0.26,
-          metalness: 0.42,
-        })
-      )
-    );
-    hubSpireMesh.castShadow = !isSoftwareGl;
-    hubGroup.add(hubSpireMesh);
-
-    const hubCrownMat = track(
-      new THREE.MeshStandardMaterial({
-        color: 0xfde047,
-        emissive: 0xf59e0b,
-        emissiveIntensity: 1.25,
-        roughness: 0.18,
-        metalness: 0.35,
-      })
-    );
-    const hubCrownMesh = new THREE.Mesh(
-      track(new THREE.SphereGeometry(0.115, 24, 18)),
-      hubCrownMat
-    );
-    hubCrownMesh.position.y = 0.58;
-    hubGroup.add(hubCrownMesh);
-
-    const hubOrbitRing = new THREE.Mesh(
-      track(new THREE.TorusGeometry(0.24, 0.016, 12, 48)),
-      collarBrassMat
-    );
-    hubOrbitRing.position.y = 0.42;
-    hubOrbitRing.rotation.x = Math.PI / 2.6;
-    hubGroup.add(hubOrbitRing);
-
-    const hubHitMesh = new THREE.Mesh(hitGeo, hitMat);
-    hubHitMesh.position.y = 0.36;
-    hubHitMesh.layers.set(1);
-    hubHitMesh.userData.nodeId = hubNode.id;
-    hubGroup.add(hubHitMesh);
-    hitTargets.push(hubHitMesh);
-
-    mapRoot.add(hubGroup);
-    nodeGroups.set(hubNode.id, {
-      pos: new THREE.Vector3(hubXZ.x, surfaceY + 0.32, hubXZ.z),
-      crownMat: hubCrownMat,
-    });
-
-    // Build 8 Regional Corner Towers + Service Arcs radiating from Dhaka
-    BANGLADESH_SERVICE_NODES.slice(1).forEach((node, idx) => {
-      const { x, z } = latLonToWorldXZ(node.lon, node.lat);
-      const towerH = 0.24 + node.heightWeight * 0.18;
-
-      const towerGroup = new THREE.Group();
-      towerGroup.position.set(x, surfaceY, z);
-
-      const pad = new THREE.Mesh(padGeo, collarBrassMat);
-      pad.position.y = 0.02;
-      pad.castShadow = !isSoftwareGl;
-      towerGroup.add(pad);
-
-      const stemGeo = track(new THREE.CylinderGeometry(0.036, 0.052, towerH, 16));
-      const stem = new THREE.Mesh(stemGeo, pillarMat);
-      stem.position.y = 0.04 + towerH / 2;
-      stem.castShadow = !isSoftwareGl;
-      towerGroup.add(stem);
-
-      const crownMat = track(
-        new THREE.MeshStandardMaterial({
-          color: node.accentHex,
-          emissive: node.accentHex,
-          emissiveIntensity: 0.9,
-          roughness: 0.2,
-          metalness: 0.3,
-        })
-      );
-      const crown = new THREE.Mesh(crownGeo, crownMat);
-      crown.position.y = 0.06 + towerH;
-      towerGroup.add(crown);
-
-      const rippleMat = track(
+      // 1. Contact Shadow Plane (prevents floating appearance)
+      const contactTex = track(createContactShadowTexture());
+      const contactGeo = track(new THREE.PlaneGeometry(11.4, 11.4));
+      const contactMat = track(
         new THREE.MeshBasicMaterial({
-          color: 0xfbbf24,
+          map: contactTex,
           transparent: true,
-          opacity: 0.0,
+          depthWrite: false,
+          opacity: 0.55,
+        })
+      );
+      const contactMesh = new THREE.Mesh(contactGeo, contactMat);
+      contactMesh.rotation.x = -Math.PI / 2;
+      contactMesh.position.y = -0.25;
+      mapRoot.add(contactMesh);
+
+      // 2. Grounded Architectural Pedestal + Coastal Basin
+      const plinthGroup = new THREE.Group();
+      const plinthGeo = track(new THREE.CylinderGeometry(4.55, 4.78, 0.24, 40));
+      const plinthMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xd9ebe0,
+          roughness: 0.74,
+          metalness: 0.08,
+        })
+      );
+      const plinthMesh = new THREE.Mesh(plinthGeo, plinthMat);
+      plinthMesh.position.y = -0.12;
+      plinthMesh.receiveShadow = !isSoftwareGl;
+      plinthGroup.add(plinthMesh);
+
+      const brassTrimGeo = track(new THREE.CylinderGeometry(4.58, 4.58, 0.04, 40, 1, true));
+      const brassTrimMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xd4a448,
+          roughness: 0.24,
+          metalness: 0.86,
+          side: THREE.DoubleSide,
+        })
+      );
+      const brassTrim = new THREE.Mesh(brassTrimGeo, brassTrimMat);
+      brassTrim.position.y = -0.01;
+      plinthGroup.add(brassTrim);
+
+      // Bay of Bengal shallow coastal water plate
+      const waterGeo = track(new THREE.CylinderGeometry(4.32, 4.32, 0.03, 40));
+      const waterMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xbfe2d8,
+          roughness: 0.22,
+          metalness: 0.18,
+        })
+      );
+      const waterMesh = new THREE.Mesh(waterGeo, waterMat);
+      waterMesh.position.y = 0.015;
+      waterMesh.receiveShadow = !isSoftwareGl;
+      plinthGroup.add(waterMesh);
+
+      // Subtle compass rings on basin
+      const compassMat = track(
+        new THREE.MeshBasicMaterial({
+          color: 0x16834a,
+          transparent: true,
+          opacity: 0.16,
           side: THREE.DoubleSide,
           depthWrite: false,
         })
       );
-      const rippleMesh = new THREE.Mesh(rippleGeo, rippleMat);
-      rippleMesh.rotation.x = -Math.PI / 2;
-      rippleMesh.position.y = 0.012;
-      towerGroup.add(rippleMesh);
+      for (const r of [2.6, 3.65, 4.18]) {
+        const ringGeo = track(new THREE.RingGeometry(r, r + 0.018, 40));
+        const ring = new THREE.Mesh(ringGeo, compassMat);
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.y = 0.035;
+        plinthGroup.add(ring);
+      }
 
-      const hitMesh = new THREE.Mesh(hitGeo, hitMat);
-      hitMesh.position.y = 0.32;
-      hitMesh.layers.set(1);
-      hitMesh.userData.nodeId = node.id;
-      towerGroup.add(hitMesh);
-      hitTargets.push(hitMesh);
+      mapRoot.add(plinthGroup);
 
-      mapRoot.add(towerGroup);
-
-      const destWorld = new THREE.Vector3(x, surfaceY + 0.06 + towerH, z);
-      nodeGroups.set(node.id, {
-        pos: new THREE.Vector3(x, surfaceY + 0.2, z),
-        crownMat,
-      });
-
-      // Curved quadratic arc from Dhaka Central Hub -> Regional Corner
-      const midX = (hubOrigin.x + destWorld.x) * 0.5;
-      const midZ = (hubOrigin.z + destWorld.z) * 0.5;
-      const dist = Math.hypot(destWorld.x - hubOrigin.x, destWorld.z - hubOrigin.z);
-      const apexY = surfaceY + 0.9 + dist * 0.42;
-      const curve = new THREE.QuadraticBezierCurve3(
-        hubOrigin.clone(),
-        new THREE.Vector3(midX, apexY, midZ),
-        destWorld
+      // 3. Extruded Bangladesh Mainland & Delta Islands
+      const maxAniso = renderer.capabilities.getMaxAnisotropy();
+      const terrainTex = track(createTerrainCanvasTexture(maxAniso));
+      const terrainTopMat = track(
+        new THREE.MeshStandardMaterial({
+          map: terrainTex,
+          roughness: 0.44,
+          metalness: 0.06,
+        })
+      );
+      const terrainSideMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0x114f31,
+          roughness: 0.62,
+          metalness: 0.18,
+        })
       );
 
-      const tubeGeo = track(new THREE.TubeGeometry(curve, 36, 0.018, 8, false));
-      const tubeMesh = new THREE.Mesh(tubeGeo, arcTubeMat);
-      mapRoot.add(tubeMesh);
+      const extrudeSettings: THREE.ExtrudeGeometryOptions = {
+        depth: 0.34,
+        bevelEnabled: true,
+        bevelThickness: 0.045,
+        bevelSize: 0.035,
+        bevelSegments: 1,
+        curveSegments: 4,
+      };
 
-      // 2 traveling service-delivery packets per corner arc
-      const packets = [0, 0.5].map((phase) => {
-        const packetMesh = new THREE.Mesh(packetGeo, packetMat);
-        mapRoot.add(packetMesh);
-        return {
-          mesh: packetMesh,
+      const mainlandShape = buildShapeFromLonLat(BANGLADESH_MAINLAND_COORDS);
+      const mainlandGeo = track(new THREE.ExtrudeGeometry(mainlandShape, extrudeSettings));
+      normalizeExtrudeUVs(mainlandGeo);
+      mainlandGeo.rotateX(-Math.PI / 2);
+      mainlandGeo.computeVertexNormals();
+
+      const mainlandMesh = new THREE.Mesh(mainlandGeo, [terrainTopMat, terrainSideMat]);
+      mainlandMesh.position.y = 0.03;
+      mainlandMesh.castShadow = !isSoftwareGl;
+      mainlandMesh.receiveShadow = !isSoftwareGl;
+      mapRoot.add(mainlandMesh);
+
+      // Coastal delta islands (Bhola, Hatiya, Sandwip)
+      for (const islandCoords of BANGLADESH_ISLAND_POLYGONS) {
+        const islandShape = buildShapeFromLonLat(islandCoords);
+        const islandGeo = track(
+          new THREE.ExtrudeGeometry(islandShape, {
+            ...extrudeSettings,
+            depth: 0.28,
+            bevelSize: 0.02,
+            bevelThickness: 0.03,
+          })
+        );
+        normalizeExtrudeUVs(islandGeo);
+        islandGeo.rotateX(-Math.PI / 2);
+        islandGeo.computeVertexNormals();
+        const islandMesh = new THREE.Mesh(islandGeo, [terrainTopMat, terrainSideMat]);
+        islandMesh.position.y = 0.03;
+        islandMesh.castShadow = !isSoftwareGl;
+        islandMesh.receiveShadow = !isSoftwareGl;
+        mapRoot.add(islandMesh);
+      }
+
+      // Elevated Gold International Perimeter Line
+      const borderPoints = BANGLADESH_MAINLAND_COORDS.map(([lon, lat]) => {
+        const { x, z } = latLonToWorldXZ(lon, lat);
+        return new THREE.Vector3(x, 0.425, z);
+      });
+      const borderGeo = track(new THREE.BufferGeometry().setFromPoints(borderPoints));
+      const borderMat = track(
+        new THREE.LineBasicMaterial({
+          color: 0xf4c95d,
+          transparent: true,
+          opacity: 0.9,
+        })
+      );
+      const borderLoop = new THREE.LineLoop(borderGeo, borderMat);
+      mapRoot.add(borderLoop);
+
+      // 4. Service Hub Towers, Trajectory Arcs & Instanced Traveling Delivery Pulses
+      const surfaceY = 0.415;
+      const hubNode = BANGLADESH_SERVICE_NODES[0];
+      const hubXZ = latLonToWorldXZ(hubNode.lon, hubNode.lat);
+      const hubOrigin = new THREE.Vector3(hubXZ.x, surfaceY + 0.56, hubXZ.z);
+
+      interface AnimatedRoute {
+        nodeId: string;
+        curve: THREE.QuadraticBezierCurve3;
+        packets: Array<{ index: number; offset: number; speed: number }>;
+        rippleMesh: THREE.Mesh;
+        rippleMat: THREE.MeshBasicMaterial;
+        crownMat: THREE.MeshStandardMaterial;
+        towerGroup: THREE.Group;
+        worldPos: THREE.Vector3;
+      }
+
+      const animatedRoutes: AnimatedRoute[] = [];
+      const hitTargets: THREE.Mesh[] = [];
+      const nodeGroups = new Map<string, { pos: THREE.Vector3; crownMat: THREE.MeshStandardMaterial }>();
+
+      // Shared geometries for regional service towers & packets
+      const padGeo = track(new THREE.CylinderGeometry(0.14, 0.17, 0.04, 16));
+      const crownGeo = track(new THREE.SphereGeometry(0.085, 14, 10));
+      const packetGeo = track(new THREE.SphereGeometry(0.055, 10, 8));
+      const rippleGeo = track(new THREE.RingGeometry(0.09, 0.135, 24));
+      const hitGeo = track(new THREE.CylinderGeometry(0.28, 0.28, 0.72, 10));
+      const hitMat = track(new THREE.MeshBasicMaterial({ visible: false }));
+
+      const collarBrassMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xd9a441,
+          roughness: 0.25,
+          metalness: 0.85,
+        })
+      );
+      const pillarMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xf8fafc,
+          roughness: 0.28,
+          metalness: 0.18,
+        })
+      );
+      const arcTubeMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0x34d399,
+          emissive: 0x059669,
+          emissiveIntensity: 0.55,
+          roughness: 0.3,
+          metalness: 0.1,
+          transparent: true,
+          opacity: 0.72,
+        })
+      );
+      const packetMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xfef08a,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 1.5,
+          roughness: 0.15,
+          metalness: 0.2,
+        })
+      );
+
+      const regionalNodes = BANGLADESH_SERVICE_NODES.slice(1);
+      const packetInstancedMesh = track(
+        new THREE.InstancedMesh(packetGeo, packetMat, regionalNodes.length * 2)
+      );
+      packetInstancedMesh.frustumCulled = false;
+      mapRoot.add(packetInstancedMesh);
+
+      // Build Dhaka Central Coordination Hub (3-part composite spire + orbital ring)
+      const hubGroup = new THREE.Group();
+      hubGroup.position.set(hubXZ.x, surfaceY, hubXZ.z);
+
+      const hubBaseMesh = new THREE.Mesh(
+        track(new THREE.CylinderGeometry(0.19, 0.24, 0.08, 24)),
+        collarBrassMat
+      );
+      hubBaseMesh.position.y = 0.04;
+      hubGroup.add(hubBaseMesh);
+
+      const spireProfile = [
+        new THREE.Vector2(0.0, 0.06),
+        new THREE.Vector2(0.11, 0.08),
+        new THREE.Vector2(0.075, 0.34),
+        new THREE.Vector2(0.055, 0.50),
+        new THREE.Vector2(0.0, 0.54),
+      ];
+      const hubSpireGeo = track(new THREE.LatheGeometry(spireProfile, 18));
+      const hubSpireMesh = new THREE.Mesh(
+        hubSpireGeo,
+        track(
+          new THREE.MeshStandardMaterial({
+            color: 0x16834a,
+            roughness: 0.26,
+            metalness: 0.42,
+          })
+        )
+      );
+      hubSpireMesh.castShadow = !isSoftwareGl;
+      hubGroup.add(hubSpireMesh);
+
+      const hubCrownMat = track(
+        new THREE.MeshStandardMaterial({
+          color: 0xfde047,
+          emissive: 0xf59e0b,
+          emissiveIntensity: 1.25,
+          roughness: 0.18,
+          metalness: 0.35,
+        })
+      );
+      const hubCrownMesh = new THREE.Mesh(
+        track(new THREE.SphereGeometry(0.115, 16, 12)),
+        hubCrownMat
+      );
+      hubCrownMesh.position.y = 0.58;
+      hubGroup.add(hubCrownMesh);
+
+      const hubOrbitRing = new THREE.Mesh(
+        track(new THREE.TorusGeometry(0.24, 0.016, 10, 32)),
+        collarBrassMat
+      );
+      hubOrbitRing.position.y = 0.42;
+      hubOrbitRing.rotation.x = Math.PI / 2.6;
+      hubGroup.add(hubOrbitRing);
+
+      const hubHitMesh = new THREE.Mesh(hitGeo, hitMat);
+      hubHitMesh.position.y = 0.36;
+      hubHitMesh.layers.set(1);
+      hubHitMesh.userData.nodeId = hubNode.id;
+      hubGroup.add(hubHitMesh);
+      hitTargets.push(hubHitMesh);
+
+      mapRoot.add(hubGroup);
+      nodeGroups.set(hubNode.id, {
+        pos: new THREE.Vector3(hubXZ.x, surfaceY + 0.32, hubXZ.z),
+        crownMat: hubCrownMat,
+      });
+
+      // Build 8 Regional Corner Towers + Service Arcs radiating from Dhaka
+      let nextPacketInstanceIdx = 0;
+      regionalNodes.forEach((node, idx) => {
+        const { x, z } = latLonToWorldXZ(node.lon, node.lat);
+        const towerH = 0.24 + node.heightWeight * 0.18;
+
+        const towerGroup = new THREE.Group();
+        towerGroup.position.set(x, surfaceY, z);
+
+        const pad = new THREE.Mesh(padGeo, collarBrassMat);
+        pad.position.y = 0.02;
+        pad.castShadow = !isSoftwareGl;
+        towerGroup.add(pad);
+
+        const stemGeo = track(new THREE.CylinderGeometry(0.036, 0.052, towerH, 12));
+        const stem = new THREE.Mesh(stemGeo, pillarMat);
+        stem.position.y = 0.04 + towerH / 2;
+        stem.castShadow = !isSoftwareGl;
+        towerGroup.add(stem);
+
+        const crownMat = track(
+          new THREE.MeshStandardMaterial({
+            color: node.accentHex,
+            emissive: node.accentHex,
+            emissiveIntensity: 0.9,
+            roughness: 0.2,
+            metalness: 0.3,
+          })
+        );
+        const crown = new THREE.Mesh(crownGeo, crownMat);
+        crown.position.y = 0.06 + towerH;
+        towerGroup.add(crown);
+
+        const rippleMat = track(
+          new THREE.MeshBasicMaterial({
+            color: 0xfbbf24,
+            transparent: true,
+            opacity: 0.0,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+          })
+        );
+        const rippleMesh = new THREE.Mesh(rippleGeo, rippleMat);
+        rippleMesh.rotation.x = -Math.PI / 2;
+        rippleMesh.position.y = 0.012;
+        towerGroup.add(rippleMesh);
+
+        const hitMesh = new THREE.Mesh(hitGeo, hitMat);
+        hitMesh.position.y = 0.32;
+        hitMesh.layers.set(1);
+        hitMesh.userData.nodeId = node.id;
+        towerGroup.add(hitMesh);
+        hitTargets.push(hitMesh);
+
+        mapRoot.add(towerGroup);
+
+        const destWorld = new THREE.Vector3(x, surfaceY + 0.06 + towerH, z);
+        nodeGroups.set(node.id, {
+          pos: new THREE.Vector3(x, surfaceY + 0.2, z),
+          crownMat,
+        });
+
+        // Curved quadratic arc from Dhaka Central Hub -> Regional Corner
+        const midX = (hubOrigin.x + destWorld.x) * 0.5;
+        const midZ = (hubOrigin.z + destWorld.z) * 0.5;
+        const dist = Math.hypot(destWorld.x - hubOrigin.x, destWorld.z - hubOrigin.z);
+        const apexY = surfaceY + 0.9 + dist * 0.42;
+        const curve = new THREE.QuadraticBezierCurve3(
+          hubOrigin.clone(),
+          new THREE.Vector3(midX, apexY, midZ),
+          destWorld
+        );
+
+        const tubeGeo = track(new THREE.TubeGeometry(curve, 24, 0.018, 6, false));
+        const tubeMesh = new THREE.Mesh(tubeGeo, arcTubeMat);
+        mapRoot.add(tubeMesh);
+
+        const packets = [0, 0.5].map((phase) => ({
+          index: nextPacketInstanceIdx++,
           offset: (phase + idx * 0.13) % 1,
           speed: 0.28 + (idx % 3) * 0.04,
-        };
+        }));
+
+        animatedRoutes.push({
+          nodeId: node.id,
+          curve,
+          packets,
+          rippleMesh,
+          rippleMat,
+          crownMat,
+          towerGroup,
+          worldPos: new THREE.Vector3(x, surfaceY + 0.2, z),
+        });
       });
 
-      animatedRoutes.push({
-        nodeId: node.id,
-        curve,
-        packets,
-        rippleMesh,
-        rippleMat,
-        crownMat,
-        towerGroup,
-        worldPos: new THREE.Vector3(x, surfaceY + 0.2, z),
-      });
-    });
+      // Camera transition state (smoothly damped; cancels on user interaction)
+      let isFocusing = false;
+      const desiredTarget = defaultTarget.clone();
+      const desiredCamPos = defaultCamPos.clone();
 
-    // Camera transition state (smoothly damped; cancels on user interaction)
-    let isFocusing = false;
-    const desiredTarget = defaultTarget.clone();
-    const desiredCamPos = defaultCamPos.clone();
-
-    focusNodeFnRef.current = (nodeId: string) => {
-      const targetInfo = nodeGroups.get(nodeId);
-      if (!targetInfo) return;
-      desiredTarget.copy(targetInfo.pos);
-      if (nodeId === 'dhaka-hub') {
-        desiredCamPos.copy(defaultCamPos);
-      } else {
-        desiredCamPos.set(
-          targetInfo.pos.x * 0.6 + 0.5,
-          5.3,
-          targetInfo.pos.z * 0.55 + 5.2
-        );
-      }
-      isFocusing = true;
-    };
-
-    resetCameraFnRef.current = () => {
-      desiredTarget.copy(defaultTarget);
-      desiredCamPos.copy(defaultCamPos);
-      isFocusing = true;
-    };
-
-    const onControlsStart = () => {
-      isFocusing = false;
-    };
-    controls.addEventListener('start', onControlsStart);
-
-    // Raycasting for clicking/hovering 3D regional corners
-    const raycaster = new THREE.Raycaster();
-    raycaster.layers.set(1);
-    const pointerNdc = new THREE.Vector2();
-    let pointerDownPos = { x: 0, y: 0 };
-    let lastHoverCheck = 0;
-
-    const updatePointerNdc = (clientX: number, clientY: number) => {
-      const rect = canvas.getBoundingClientRect();
-      pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-    };
-
-    const onPointerDown = (e: PointerEvent) => {
-      pointerDownPos = { x: e.clientX, y: e.clientY };
-    };
-
-    const onPointerUp = (e: PointerEvent) => {
-      const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
-      if (moved > 8) return; // drag/orbit gesture, not a tap/click
-      updatePointerNdc(e.clientX, e.clientY);
-      raycaster.setFromCamera(pointerNdc, camera);
-      const hits = raycaster.intersectObjects(hitTargets, false);
-      if (hits.length > 0) {
-        const hitNodeId = hits[0].object.userData?.nodeId as string | undefined;
-        if (hitNodeId) {
-          selectedNodeRef.current = hitNodeId;
-          setSelectedNodeId(hitNodeId);
-          focusNodeFnRef.current?.(hitNodeId);
-        }
-      }
-    };
-
-    const onPointerMove = (e: PointerEvent) => {
-      const now = performance.now();
-      if (now - lastHoverCheck < 60) return;
-      lastHoverCheck = now;
-      updatePointerNdc(e.clientX, e.clientY);
-      raycaster.setFromCamera(pointerNdc, camera);
-      const hits = raycaster.intersectObjects(hitTargets, false);
-      canvas.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
-    };
-
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointermove', onPointerMove);
-
-    // WebGL Context Loss safety
-    const onContextLost = (e: Event) => {
-      e.preventDefault();
-      setWebGlUnavailable(true);
-    };
-    canvas.addEventListener('webglcontextlost', onContextLost);
-
-    // Pre-warm shaders when hardware WebGL is active
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
-    }
-
-    // ResizeObserver scheduled via rAF so canvas resize never re-triggers layout notifications
-    let resizeRafId = 0;
-    let lastObservedW = initWidth;
-    let lastObservedH = initHeight;
-    const resizeObserver = new ResizeObserver((entries) => {
-      const entry = entries[entries.length - 1];
-      if (!entry) return;
-      const nextW = Math.max(Math.floor(entry.contentRect.width), 280);
-      const nextH = Math.max(Math.floor(entry.contentRect.height), 280);
-      if (nextW === lastObservedW && nextH === lastObservedH) return;
-      cancelAnimationFrame(resizeRafId);
-      resizeRafId = requestAnimationFrame(() => {
-        if (disposed) return;
-        lastObservedW = nextW;
-        lastObservedH = nextH;
-        camera.aspect = nextW / nextH;
-        camera.updateProjectionMatrix();
-        renderer.setSize(nextW, nextH, false);
-      });
-    });
-    resizeObserver.observe(container);
-
-    // Paced animation loop (software WebGL safe via gl.fenceSync + 80ms wait)
-    const clock = new THREE.Clock();
-    let frameId = 0;
-    let disposed = false;
-
-    function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      if (typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 80);
-        return;
-      }
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (disposed) {
-          if (sync) gl.deleteSync(sync);
-          return;
-        }
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+      focusNodeFnRef.current = (nodeId: string) => {
+        const targetInfo = nodeGroups.get(nodeId);
+        if (!targetInfo) return;
+        desiredTarget.copy(targetInfo.pos);
+        if (nodeId === 'dhaka-hub') {
+          desiredCamPos.copy(defaultCamPos);
         } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          desiredCamPos.set(
+            targetInfo.pos.x * 0.6 + 0.5,
+            5.3,
+            targetInfo.pos.z * 0.55 + 5.2
+          );
+        }
+        isFocusing = true;
+      };
+
+      resetCameraFnRef.current = () => {
+        desiredTarget.copy(defaultTarget);
+        desiredCamPos.copy(defaultCamPos);
+        isFocusing = true;
+      };
+
+      const onControlsStart = () => {
+        isFocusing = false;
+      };
+      controls.addEventListener('start', onControlsStart);
+
+      // Raycasting for clicking/hovering 3D regional corners
+      const raycaster = new THREE.Raycaster();
+      raycaster.layers.set(1);
+      const pointerNdc = new THREE.Vector2();
+      let pointerDownPos = { x: 0, y: 0 };
+      let lastHoverCheck = 0;
+
+      const updatePointerNdc = (clientX: number, clientY: number) => {
+        const rect = canvas.getBoundingClientRect();
+        if (rect.width === 0 || rect.height === 0) return;
+        pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+        pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      };
+
+      const onPointerDown = (e: PointerEvent) => {
+        pointerDownPos = { x: e.clientX, y: e.clientY };
+      };
+
+      const onPointerUp = (e: PointerEvent) => {
+        const moved = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
+        if (moved > 8) return;
+        updatePointerNdc(e.clientX, e.clientY);
+        raycaster.setFromCamera(pointerNdc, camera);
+        const hits = raycaster.intersectObjects(hitTargets, false);
+        if (hits.length > 0) {
+          const hitNodeId = hits[0].object.userData?.nodeId as string | undefined;
+          if (hitNodeId) {
+            selectedNodeRef.current = hitNodeId;
+            setSelectedNodeId(hitNodeId);
+            focusNodeFnRef.current?.(hitNodeId);
+          }
         }
       };
-      frameId = window.setTimeout(poll, 5);
-    }
 
-    function tick() {
-      if (disposed) return;
-      const delta = Math.min(clock.getDelta(), 0.1);
-      const elapsed = clock.getElapsedTime();
+      const onPointerMove = (e: PointerEvent) => {
+        const now = performance.now();
+        if (now - lastHoverCheck < 80) return;
+        lastHoverCheck = now;
+        updatePointerNdc(e.clientX, e.clientY);
+        raycaster.setFromCamera(pointerNdc, camera);
+        const hits = raycaster.intersectObjects(hitTargets, false);
+        canvas.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+      };
 
-      if (!prefersReducedMotion) {
-        // Gentle architectural float sway
-        mapRoot.rotation.y = Math.sin(elapsed * 0.28) * 0.11;
-        hubOrbitRing.rotation.z = elapsed * 0.75;
+      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointerup', onPointerUp);
+      canvas.addEventListener('pointermove', onPointerMove);
+
+      // WebGL Context Loss safety
+      const onContextLost = (e: Event) => {
+        e.preventDefault();
+        setWebGlUnavailable(true);
+      };
+      canvas.addEventListener('webglcontextlost', onContextLost);
+
+      // Pre-warm shaders when hardware WebGL is active
+      if (!isSoftwareGl) {
+        renderer.compile(scene, camera);
       }
 
-      // Smooth exponential camera damping toward selected corner
-      if (isFocusing) {
-        const lerpAlpha = 1 - Math.exp(-4.5 * delta);
-        _tmpTargetVec.copy(controls.target).lerp(desiredTarget, lerpAlpha);
-        controls.target.copy(_tmpTargetVec);
-        _tmpCamGoal.copy(camera.position).lerp(desiredCamPos, lerpAlpha);
-        camera.position.copy(_tmpCamGoal);
-        if (
-          controls.target.distanceToSquared(desiredTarget) < 0.002 &&
-          camera.position.distanceToSquared(desiredCamPos) < 0.005
-        ) {
-          isFocusing = false;
+      // ResizeObserver scheduled via rAF so canvas resize never re-triggers layout notifications
+      let resizeRafId = 0;
+      let lastObservedW = initWidth;
+      let lastObservedH = initHeight;
+      const resizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[entries.length - 1];
+        if (!entry) return;
+        const nextW = Math.max(Math.floor(entry.contentRect.width), 280);
+        const nextH = Math.max(Math.floor(entry.contentRect.height), 280);
+        if (Math.abs(nextW - lastObservedW) <= 1 && Math.abs(nextH - lastObservedH) <= 1) {
+          return;
         }
+        cancelAnimationFrame(resizeRafId);
+        resizeRafId = requestAnimationFrame(() => {
+          if (disposed) return;
+          lastObservedW = nextW;
+          lastObservedH = nextH;
+          camera.aspect = nextW / nextH;
+          camera.updateProjectionMatrix();
+          renderer.setSize(nextW, nextH, false);
+        });
+      });
+      resizeObserver.observe(container);
+
+      // Paced animation loop with offscreen & tab-visibility pausing
+      const clock = new THREE.Clock();
+      let frameId = 0;
+      let isInView = true;
+      let isPageVisible = typeof document === 'undefined' ? true : !document.hidden;
+      let isRunning = false;
+
+      function afterDraw(cb: () => void) {
+        const gl = renderer.getContext() as WebGL2RenderingContext;
+        if (typeof gl.fenceSync !== 'function') {
+          frameId = window.setTimeout(cb, 80);
+          return;
+        }
+        const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+        gl.flush();
+        const poll = () => {
+          if (disposed || !isRunning) {
+            if (sync) gl.deleteSync(sync);
+            return;
+          }
+          const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+          if (state === gl.UNSIGNALED) {
+            frameId = window.setTimeout(poll, 5);
+          } else {
+            if (sync) gl.deleteSync(sync);
+            frameId = window.setTimeout(cb, 80);
+          }
+        };
+        frameId = window.setTimeout(poll, 5);
       }
 
-      // Animate traveling service packets & arrival ripples across every corner
-      const activeId = selectedNodeRef.current;
-      for (const route of animatedRoutes) {
-        const isSelected = activeId === route.nodeId || activeId === 'dhaka-hub';
-        route.crownMat.emissiveIntensity =
-          activeId === route.nodeId ? 2.1 : isSelected ? 1.05 : 0.45;
+      function tick() {
+        if (disposed || !isRunning) return;
+        const delta = Math.min(clock.getDelta(), 0.1);
+        const elapsed = clock.getElapsedTime();
 
-        let maxArrivalGlow = 0;
-        for (const pkt of route.packets) {
-          const progress = prefersReducedMotion
-            ? 0.55
-            : (elapsed * pkt.speed + pkt.offset) % 1;
-          route.curve.getPointAt(progress, _tmpVec3);
-          pkt.mesh.position.copy(_tmpVec3);
-          const arcScale = Math.sin(progress * Math.PI) * 0.6 + 0.65;
-          pkt.mesh.scale.setScalar(isSelected ? arcScale : arcScale * 0.75);
-          if (progress > 0.82) {
-            maxArrivalGlow = Math.max(maxArrivalGlow, (progress - 0.82) / 0.18);
+        if (!prefersReducedMotion) {
+          mapRoot.rotation.y = Math.sin(elapsed * 0.28) * 0.11;
+          hubOrbitRing.rotation.z = elapsed * 0.75;
+        }
+
+        if (isFocusing) {
+          const lerpAlpha = 1 - Math.exp(-4.5 * delta);
+          _tmpTargetVec.copy(controls.target).lerp(desiredTarget, lerpAlpha);
+          controls.target.copy(_tmpTargetVec);
+          _tmpCamGoal.copy(camera.position).lerp(desiredCamPos, lerpAlpha);
+          camera.position.copy(_tmpCamGoal);
+          if (
+            controls.target.distanceToSquared(desiredTarget) < 0.002 &&
+            camera.position.distanceToSquared(desiredCamPos) < 0.005
+          ) {
+            isFocusing = false;
           }
         }
 
-        if (maxArrivalGlow > 0 && !prefersReducedMotion) {
-          route.rippleMesh.scale.setScalar(1 + maxArrivalGlow * 2.2);
-          route.rippleMat.opacity = (1 - maxArrivalGlow) * 0.75;
+        const activeId = selectedNodeRef.current;
+        for (const route of animatedRoutes) {
+          const isSelected = activeId === route.nodeId || activeId === 'dhaka-hub';
+          route.crownMat.emissiveIntensity =
+            activeId === route.nodeId ? 2.1 : isSelected ? 1.05 : 0.45;
+
+          let maxArrivalGlow = 0;
+          for (const pkt of route.packets) {
+            const progress = prefersReducedMotion
+              ? 0.55
+              : (elapsed * pkt.speed + pkt.offset) % 1;
+            route.curve.getPointAt(progress, _tmpVec3);
+            const arcScale = Math.sin(progress * Math.PI) * 0.6 + 0.65;
+            const s = isSelected ? arcScale : arcScale * 0.75;
+            _tmpScaleVec.set(s, s, s);
+            _tmpMatrix.compose(_tmpVec3, _tmpQuat, _tmpScaleVec);
+            packetInstancedMesh.setMatrixAt(pkt.index, _tmpMatrix);
+            if (progress > 0.82) {
+              maxArrivalGlow = Math.max(maxArrivalGlow, (progress - 0.82) / 0.18);
+            }
+          }
+
+          if (maxArrivalGlow > 0 && !prefersReducedMotion) {
+            route.rippleMesh.scale.setScalar(1 + maxArrivalGlow * 2.2);
+            route.rippleMat.opacity = (1 - maxArrivalGlow) * 0.75;
+          } else {
+            route.rippleMesh.scale.setScalar(1);
+            route.rippleMat.opacity = 0;
+          }
+        }
+        packetInstancedMesh.instanceMatrix.needsUpdate = true;
+
+        controls.update();
+        renderer.render(scene, camera);
+
+        if (isSoftwareGl) {
+          afterDraw(tick);
         } else {
-          route.rippleMesh.scale.setScalar(1);
-          route.rippleMat.opacity = 0;
+          frameId = requestAnimationFrame(tick);
         }
       }
 
-      controls.update();
-      renderer.render(scene, camera);
+      const pauseLoop = () => {
+        if (!isRunning) return;
+        isRunning = false;
+        cancelAnimationFrame(frameId);
+        clearTimeout(frameId);
+      };
 
-      if (isSoftwareGl) {
-        afterDraw(tick);
-      } else {
-        frameId = requestAnimationFrame(tick);
+      const resumeLoop = () => {
+        if (disposed || isRunning || !isInView || !isPageVisible) return;
+        isRunning = true;
+        clock.getDelta();
+        tick();
+      };
+
+      const intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[entries.length - 1];
+          isInView = entry ? entry.isIntersecting : true;
+          if (isInView && isPageVisible) {
+            resumeLoop();
+          } else {
+            pauseLoop();
+          }
+        },
+        { rootMargin: '80px', threshold: 0.01 }
+      );
+      intersectionObserver.observe(container);
+
+      const onVisibilityChange = () => {
+        isPageVisible = !document.hidden;
+        if (isPageVisible && isInView) {
+          resumeLoop();
+        } else {
+          pauseLoop();
+        }
+      };
+      document.addEventListener('visibilitychange', onVisibilityChange);
+
+      resumeLoop();
+
+      return () => {
+        pauseLoop();
+        cancelAnimationFrame(resizeRafId);
+        resizeObserver.disconnect();
+        intersectionObserver.disconnect();
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+        controls.removeEventListener('start', onControlsStart);
+        controls.dispose();
+        canvas.removeEventListener('pointerdown', onPointerDown);
+        canvas.removeEventListener('pointerup', onPointerUp);
+        canvas.removeEventListener('pointermove', onPointerMove);
+        canvas.removeEventListener('webglcontextlost', onContextLost);
+        for (const item of disposables) {
+          item.dispose();
+        }
+        renderer.dispose();
+      };
+    };
+
+    initRafId = requestAnimationFrame(() => {
+      if (!disposed) {
+        cleanupScene = initScene();
       }
-    }
-
-    tick();
+    });
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      cancelAnimationFrame(resizeRafId);
-      clearTimeout(frameId);
-      resizeObserver.disconnect();
-      controls.removeEventListener('start', onControlsStart);
-      controls.dispose();
-      canvas.removeEventListener('pointerdown', onPointerDown);
-      canvas.removeEventListener('pointerup', onPointerUp);
-      canvas.removeEventListener('pointermove', onPointerMove);
-      canvas.removeEventListener('webglcontextlost', onContextLost);
-      for (const item of disposables) {
-        item.dispose();
-      }
-      renderer.dispose();
+      cancelAnimationFrame(initRafId);
+      cleanupScene?.();
     };
   }, []);
 
-  const fallbackPath = getFallbackSvgPath(BANGLADESH_MAINLAND_COORDS);
-  const hubCoord = latLonToShapeXY(BANGLADESH_SERVICE_NODES[0].lon, BANGLADESH_SERVICE_NODES[0].lat);
-  const toSvgXY = (lon: number, lat: number) => {
-    const { x, y } = latLonToShapeXY(lon, lat);
-    return {
-      x: ((x - MAP_UV_BOUNDS.minX) / (MAP_UV_BOUNDS.maxX - MAP_UV_BOUNDS.minX)) * 320,
-      y: (1 - (y - MAP_UV_BOUNDS.minY) / (MAP_UV_BOUNDS.maxY - MAP_UV_BOUNDS.minY)) * 360,
+  const fallbackSvg = useMemo(() => {
+    if (!webGlUnavailable) return null;
+    const toSvgXY = (lon: number, lat: number) => {
+      const { x, y } = latLonToShapeXY(lon, lat);
+      return {
+        x: ((x - MAP_UV_BOUNDS.minX) / (MAP_UV_BOUNDS.maxX - MAP_UV_BOUNDS.minX)) * 320,
+        y: (1 - (y - MAP_UV_BOUNDS.minY) / (MAP_UV_BOUNDS.maxY - MAP_UV_BOUNDS.minY)) * 360,
+      };
     };
-  };
-  const hubSvg = toSvgXY(BANGLADESH_SERVICE_NODES[0].lon, BANGLADESH_SERVICE_NODES[0].lat);
-  void hubCoord;
+    return {
+      path: getFallbackSvgPath(BANGLADESH_MAINLAND_COORDS),
+      hub: toSvgXY(BANGLADESH_SERVICE_NODES[0].lon, BANGLADESH_SERVICE_NODES[0].lat),
+      nodes: BANGLADESH_SERVICE_NODES.slice(1).map((node) => ({
+        id: node.id,
+        ...toSvgXY(node.lon, node.lat),
+      })),
+    };
+  }, [webGlUnavailable]);
 
   return (
     <div className="relative h-[400px] sm:h-[440px] lg:h-full lg:min-h-[460px] rounded-2xl overflow-hidden border border-emerald-900/15 bg-[#EAF5EE]">
@@ -976,15 +1047,14 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
         />
       ) : (
         <div className="w-full h-full min-h-[380px] lg:min-h-[450px] flex items-center justify-center bg-[#EAF5EE] p-6">
-          <svg viewBox="0 0 320 360" className="w-full max-w-[300px] h-auto">
-            <path d={fallbackPath} fill="#16653c" stroke="#f4c95d" strokeWidth="2" />
-            {BANGLADESH_SERVICE_NODES.slice(1).map((node) => {
-              const pt = toSvgXY(node.lon, node.lat);
-              return (
-                <g key={node.id}>
+          {fallbackSvg && (
+            <svg viewBox="0 0 320 360" className="w-full max-w-[300px] h-auto">
+              <path d={fallbackSvg.path} fill="#16653c" stroke="#f4c95d" strokeWidth="2" />
+              {fallbackSvg.nodes.map((pt) => (
+                <g key={pt.id}>
                   <line
-                    x1={hubSvg.x}
-                    y1={hubSvg.y}
+                    x1={fallbackSvg.hub.x}
+                    y1={fallbackSvg.hub.y}
                     x2={pt.x}
                     y2={pt.y}
                     stroke="#34d399"
@@ -993,10 +1063,10 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
                   />
                   <circle cx={pt.x} cy={pt.y} r="5" fill="#fbbf24" />
                 </g>
-              );
-            })}
-            <circle cx={hubSvg.x} cy={hubSvg.y} r="7" fill="#f59e0b" />
-          </svg>
+              ))}
+              <circle cx={fallbackSvg.hub.x} cy={fallbackSvg.hub.y} r="7" fill="#f59e0b" />
+            </svg>
+          )}
         </div>
       )}
 

@@ -23,8 +23,7 @@ const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
-const SESSION_SECRET =
-  process.env.ADMIN_SESSION_SECRET || crypto.randomBytes(32).toString('hex');
+const ADMIN_COOKIE_NAME = 'dss_admin_session';
 
 interface StoredAdminCredential {
   username: string;
@@ -39,6 +38,7 @@ interface ServerCmsState {
   services?: Record<string, unknown>[];
   offices?: Record<string, unknown>[];
   notices?: Record<string, unknown>[];
+  statistics?: Record<string, unknown>[];
   updatedAt: string;
 }
 
@@ -150,10 +150,14 @@ interface AuthResult {
   username: string;
 }
 
+type PortalRole = 'citizen' | 'office_staff' | 'researcher' | 'central_admin';
+
 interface PortalActor {
   uid: string;
   username: string;
   email?: string;
+  role: PortalRole;
+  officeId?: string;
   isAdmin: boolean;
   via: 'bearer' | 'firebase';
 }
@@ -163,20 +167,37 @@ interface AuthedRequest extends Request {
   portalActor?: PortalActor;
 }
 
-function readFirebaseProjectId(): string {
+function readFirebaseConfig(): { projectId: string; databaseId: string } {
   try {
     const raw = fs.readFileSync(
       path.resolve(__dirname, 'firebase-applet-config.json'),
       'utf8'
     );
-    const parsed = JSON.parse(raw) as { projectId?: string };
-    return typeof parsed.projectId === 'string' ? parsed.projectId : '';
+    const parsed = JSON.parse(raw) as {
+      projectId?: string;
+      firestoreDatabaseId?: string;
+    };
+    return {
+      projectId: typeof parsed.projectId === 'string' ? parsed.projectId : '',
+      databaseId:
+        typeof parsed.firestoreDatabaseId === 'string' && parsed.firestoreDatabaseId.trim()
+          ? parsed.firestoreDatabaseId.trim()
+          : '(default)',
+    };
   } catch {
-    return '';
+    return { projectId: '', databaseId: '(default)' };
   }
 }
 
-const FIREBASE_PROJECT_ID = readFirebaseProjectId();
+const { projectId: FIREBASE_PROJECT_ID, databaseId: FIREBASE_DATABASE_ID } =
+  readFirebaseConfig();
+
+const SESSION_SECRET =
+  process.env.ADMIN_SESSION_SECRET ||
+  crypto
+    .createHmac('sha256', 'dss-portal-session-key')
+    .update(`${FIREBASE_PROJECT_ID}:${process.env.ADMIN_PASSWORD || 'local-dev'}`)
+    .digest('hex');
 
 function ensureDataDir(): void {
   if (!fs.existsSync(DATA_DIR)) {
@@ -500,6 +521,71 @@ function signAdminToken(username: string, tokenVersion: number): {
 
 const revokedTokenJtis = new Set<string>();
 
+function parseCookies(cookieHeader: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (!cookieHeader) return out;
+  for (const part of cookieHeader.split(';')) {
+    const eqIdx = part.indexOf('=');
+    if (eqIdx <= 0) continue;
+    const key = part.slice(0, eqIdx).trim();
+    const val = part.slice(eqIdx + 1).trim();
+    if (!key) continue;
+    try {
+      out[key] = decodeURIComponent(val);
+    } catch {
+      out[key] = val;
+    }
+  }
+  return out;
+}
+
+function isHttpsRequest(req: Request): boolean {
+  const forwarded = String(req.headers['x-forwarded-proto'] || '').toLowerCase();
+  return req.secure || forwarded.includes('https');
+}
+
+function setAdminSessionCookie(req: Request, res: Response, token: string): void {
+  const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    `Max-Age=${maxAgeSec}`,
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function clearAdminSessionCookie(req: Request, res: Response): void {
+  const parts = [
+    `${ADMIN_COOKIE_NAME}=`,
+    'Path=/',
+    'HttpOnly',
+    'Max-Age=0',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('SameSite=None', 'Secure', 'Partitioned');
+  } else {
+    parts.push('SameSite=Lax');
+  }
+  res.setHeader('Set-Cookie', parts.join('; '));
+}
+
+function extractAdminToken(req: Request): string | null {
+  const authHeader = req.headers.authorization;
+  if (authHeader && authHeader.startsWith('Bearer ')) {
+    const bearer = authHeader.slice('Bearer '.length).trim();
+    if (bearer && bearer !== 'cookie') return bearer;
+  }
+  const cookies = parseCookies(req.headers.cookie);
+  const cookieToken = cookies[ADMIN_COOKIE_NAME];
+  return cookieToken && cookieToken.trim().length > 0 ? cookieToken.trim() : null;
+}
+
 function verifyAdminToken(token: string): AdminTokenPayload | null {
   const parts = token.split('.');
   if (parts.length !== 2) return null;
@@ -533,13 +619,15 @@ function verifyAdminToken(token: string): AdminTokenPayload | null {
     const stored = readAdminStore();
     if (stored) {
       if (payload.ver !== stored.tokenVersion) return null;
-      if (!timingSafeEqualStrings(payload.username, stored.username)) return null;
+      if (!timingSafeEqualStrings(payload.username.toLowerCase(), stored.username.toLowerCase())) {
+        return null;
+      }
       return payload as AdminTokenPayload;
     }
 
     if (isEnvConfigured()) {
       if (payload.ver !== 0) return null;
-      if (!timingSafeEqualStrings(payload.username, getEnvUsername())) {
+      if (!timingSafeEqualStrings(payload.username.toLowerCase(), getEnvUsername().toLowerCase())) {
         return null;
       }
       return payload as AdminTokenPayload;
@@ -636,29 +724,94 @@ async function verifyFirebaseUserToken(
   }
 }
 
-async function verifyBootstrappedFirebaseAdminToken(
+const firebaseRoleCache = new Map<
+  string,
+  { role: PortalRole; officeId?: string; expiresAt: number }
+>();
+
+async function lookupFirebaseRole(
+  uid: string,
   idToken: string
-): Promise<{ email: string; uid: string } | null> {
-  const verified = await verifyFirebaseUserToken(idToken);
-  if (!verified) return null;
-  if (verified.email.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL) return null;
-  return { email: verified.email, uid: verified.uid };
+): Promise<{ role: PortalRole; officeId?: string }> {
+  const now = Date.now();
+  const cached = firebaseRoleCache.get(uid);
+  if (cached && now < cached.expiresAt) {
+    return { role: cached.role, officeId: cached.officeId };
+  }
+  if (!FIREBASE_PROJECT_ID) {
+    return { role: 'citizen' };
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 2500);
+  try {
+    const url = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(
+      FIREBASE_PROJECT_ID
+    )}/databases/${encodeURIComponent(FIREBASE_DATABASE_ID)}/documents/roles/${encodeURIComponent(uid)}`;
+    const resp = await fetch(url, {
+      headers: { Authorization: `Bearer ${idToken}` },
+      signal: controller.signal,
+    });
+    if (!resp.ok) {
+      return { role: 'citizen' };
+    }
+    const docJson = (await resp.json()) as {
+      fields?: {
+        role?: { stringValue?: string };
+        officeId?: { stringValue?: string };
+      };
+    };
+    const rawRole = docJson?.fields?.role?.stringValue;
+    const resolvedRole: PortalRole =
+      rawRole === 'central_admin' ||
+      rawRole === 'office_staff' ||
+      rawRole === 'researcher' ||
+      rawRole === 'citizen'
+        ? rawRole
+        : 'citizen';
+    const rawOffice = docJson?.fields?.officeId?.stringValue;
+    const officeId =
+      typeof rawOffice === 'string' && isValidEntityId(rawOffice)
+        ? rawOffice
+        : undefined;
+    firebaseRoleCache.set(uid, {
+      role: resolvedRole,
+      officeId,
+      expiresAt: now + 30_000,
+    });
+    return { role: resolvedRole, officeId };
+  } catch {
+    return { role: 'citizen' };
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 // Lightweight sliding-window rate limiter for auth and public form endpoints
 const authAttempts = new Map<string, number[]>();
+const AUTH_WINDOW_MS = 15 * 60 * 1000;
+const AUTH_MAX_ATTEMPTS = 20;
 
-function isRateLimited(ip: string): boolean {
+function checkAuthRateLimited(ip: string): boolean {
   const now = Date.now();
-  const windowMs = 15 * 60 * 1000;
-  const maxAttempts = 20;
-  const list = (authAttempts.get(ip) || []).filter((ts) => now - ts < windowMs);
-  if (list.length >= maxAttempts) {
-    authAttempts.set(ip, list);
-    return true;
-  }
+  const list = (authAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
+  authAttempts.set(ip, list);
+  return list.length >= AUTH_MAX_ATTEMPTS;
+}
+
+function recordFailedAuthAttempt(ip: string): void {
+  const now = Date.now();
+  const list = (authAttempts.get(ip) || []).filter((ts) => now - ts < AUTH_WINDOW_MS);
   list.push(now);
   authAttempts.set(ip, list);
+}
+
+function clearAuthAttempts(ip: string): void {
+  authAttempts.delete(ip);
+}
+
+function isRateLimited(ip: string): boolean {
+  if (checkAuthRateLimited(ip)) return true;
+  recordFailedAuthAttempt(ip);
   return false;
 }
 
@@ -680,14 +833,14 @@ function isValidEntityId(raw: unknown): raw is string {
 }
 
 async function resolvePortalActor(req: Request): Promise<PortalActor | null> {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
+  const token = extractAdminToken(req);
+  if (token) {
     const verified = verifyAdminToken(token);
     if (verified) {
       return {
         uid: `admin:${verified.username}`,
         username: verified.username,
+        role: 'central_admin',
         isAdmin: true,
         via: 'bearer',
       };
@@ -696,13 +849,27 @@ async function resolvePortalActor(req: Request): Promise<PortalActor | null> {
 
   const firebaseHeader = req.headers['x-firebase-id-token'];
   if (typeof firebaseHeader === 'string' && firebaseHeader.trim().length > 0) {
-    const fbUser = await verifyFirebaseUserToken(firebaseHeader.trim());
+    const idToken = firebaseHeader.trim();
+    const fbUser = await verifyFirebaseUserToken(idToken);
     if (fbUser) {
+      if (fbUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
+        return {
+          uid: fbUser.uid,
+          username: fbUser.name || fbUser.email,
+          email: fbUser.email,
+          role: 'central_admin',
+          isAdmin: true,
+          via: 'firebase',
+        };
+      }
+      const assigned = await lookupFirebaseRole(fbUser.uid, idToken);
       return {
         uid: fbUser.uid,
         username: fbUser.name || fbUser.email,
         email: fbUser.email,
-        isAdmin: fbUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL,
+        role: assigned.role,
+        ...(assigned.officeId ? { officeId: assigned.officeId } : {}),
+        isAdmin: assigned.role === 'central_admin',
         via: 'firebase',
       };
     }
@@ -737,38 +904,47 @@ async function requireAdminAuth(
   res: Response,
   next: NextFunction
 ): Promise<void> {
-  const authHeader = req.headers.authorization;
-  if (authHeader && authHeader.startsWith('Bearer ')) {
-    const token = authHeader.slice('Bearer '.length).trim();
-    const verified = verifyAdminToken(token);
-    if (verified) {
-      req.adminAuth = {
-        authorized: true,
-        via: 'bearer',
-        username: verified.username,
-      };
-      next();
-      return;
-    }
+  const actor = await resolvePortalActor(req);
+  if (!actor) {
+    res.status(401).json({ error: 'Unauthorized: Admin authentication required.' });
+    return;
   }
-
-  const firebaseHeader = req.headers['x-firebase-id-token'];
-  if (typeof firebaseHeader === 'string' && firebaseHeader.trim().length > 0) {
-    const fbAdmin = await verifyBootstrappedFirebaseAdminToken(
-      firebaseHeader.trim()
-    );
-    if (fbAdmin) {
-      req.adminAuth = {
-        authorized: true,
-        via: 'firebase',
-        username: fbAdmin.email,
-      };
-      next();
-      return;
-    }
+  if (!actor.isAdmin) {
+    res.status(403).json({ error: 'Forbidden: Central admin privileges required.' });
+    return;
   }
+  req.portalActor = actor;
+  req.adminAuth = {
+    authorized: true,
+    via: actor.via,
+    username: actor.username,
+  };
+  next();
+}
 
-  res.status(401).json({ error: 'Unauthorized: Admin authentication required.' });
+async function requireResearchOrAdminAuth(
+  req: AuthedRequest,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  const actor = await resolvePortalActor(req);
+  if (!actor) {
+    res.status(401).json({ error: 'Unauthorized: Authentication required.' });
+    return;
+  }
+  if (!actor.isAdmin && actor.role !== 'researcher') {
+    res.status(403).json({ error: 'Forbidden: Researcher or admin privileges required.' });
+    return;
+  }
+  req.portalActor = actor;
+  if (actor.isAdmin) {
+    req.adminAuth = {
+      authorized: true,
+      via: actor.via,
+      username: actor.username,
+    };
+  }
+  next();
 }
 
 async function startServer() {
@@ -822,10 +998,29 @@ async function startServer() {
     });
   });
 
+  app.get('/api/admin-auth/session', (req: Request, res: Response) => {
+    const token = extractAdminToken(req);
+    if (!token) {
+      res.json({ authenticated: false });
+      return;
+    }
+    const verified = verifyAdminToken(token);
+    if (!verified) {
+      clearAdminSessionCookie(req, res);
+      res.json({ authenticated: false });
+      return;
+    }
+    res.json({
+      authenticated: true,
+      username: verified.username,
+      expiresAt: verified.exp,
+    });
+  });
+
   // One-time first-run setup (locks itself permanently once claimed or when env secret is set)
   app.post('/api/admin-auth/setup', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
-    if (isRateLimited(clientIp)) {
+    if (checkAuthRateLimited(clientIp)) {
       res.status(429).json({ error: 'Too many requests. Please try again later.' });
       return;
     }
@@ -849,6 +1044,7 @@ async function startServer() {
     const username = validateUsername(req.body?.username);
     const password = validatePassword(req.body?.password);
     if (!username) {
+      recordFailedAuthAttempt(clientIp);
       res.status(400).json({
         error:
           'Username must be 3-64 characters (letters, numbers, dot, underscore, hyphen, or @).',
@@ -856,6 +1052,7 @@ async function startServer() {
       return;
     }
     if (!password) {
+      recordFailedAuthAttempt(clientIp);
       res.status(400).json({
         error: 'Password must be between 6 and 128 characters.',
       });
@@ -873,8 +1070,10 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       };
       writeAdminStore(record);
+      clearAuthAttempts(clientIp);
 
       const { token, expiresAt } = signAdminToken(username, record.tokenVersion);
+      setAdminSessionCookie(req, res, token);
       res.status(201).json({
         token,
         username,
@@ -887,7 +1086,7 @@ async function startServer() {
 
   app.post('/api/admin-auth/login', async (req: Request, res: Response) => {
     const clientIp = req.ip || 'unknown';
-    if (isRateLimited(clientIp)) {
+    if (checkAuthRateLimited(clientIp)) {
       res.status(429).json({ error: 'Too many login attempts. Please wait.' });
       return;
     }
@@ -904,21 +1103,27 @@ async function startServer() {
 
     const stored = readAdminStore();
     if (stored) {
-      const userOk = timingSafeEqualStrings(username, stored.username);
+      const userOk = timingSafeEqualStrings(
+        username.toLowerCase(),
+        stored.username.toLowerCase()
+      );
       const passOk = await verifyScryptPassword(
         password,
         stored.salt,
         stored.passwordHash
       );
       if (!userOk || !passOk) {
+        recordFailedAuthAttempt(clientIp);
         res.status(401).json({ error: 'Invalid username or password.' });
         return;
       }
 
+      clearAuthAttempts(clientIp);
       const { token, expiresAt } = signAdminToken(
         stored.username,
         stored.tokenVersion
       );
+      setAdminSessionCookie(req, res, token);
       res.json({ token, username: stored.username, expiresAt });
       return;
     }
@@ -926,13 +1131,24 @@ async function startServer() {
     if (isEnvConfigured()) {
       const expectedUser = getEnvUsername();
       const expectedPass = process.env.ADMIN_PASSWORD || '';
-      const userOk = timingSafeEqualStrings(username, expectedUser);
-      const passOk = timingSafeEqualStrings(password, expectedPass);
+      const userOk = timingSafeEqualStrings(
+        username.toLowerCase(),
+        expectedUser.toLowerCase()
+      );
+      const trimmedExpectedPass = expectedPass.trim();
+      const passOk =
+        timingSafeEqualStrings(password, expectedPass) ||
+        (trimmedExpectedPass.length > 0 &&
+          expectedPass !== trimmedExpectedPass &&
+          timingSafeEqualStrings(password, trimmedExpectedPass));
       if (!userOk || !passOk) {
+        recordFailedAuthAttempt(clientIp);
         res.status(401).json({ error: 'Invalid username or password.' });
         return;
       }
+      clearAuthAttempts(clientIp);
       const { token, expiresAt } = signAdminToken(expectedUser, 0);
+      setAdminSessionCookie(req, res, token);
       res.json({ token, username: expectedUser, expiresAt });
       return;
     }
@@ -956,14 +1172,14 @@ async function startServer() {
   );
 
   app.post('/api/admin-auth/logout', (req: Request, res: Response) => {
-    const authHeader = req.headers.authorization;
-    if (authHeader && authHeader.startsWith('Bearer ')) {
-      const token = authHeader.slice('Bearer '.length).trim();
+    const token = extractAdminToken(req);
+    if (token) {
       const verified = verifyAdminToken(token);
       if (verified) {
         revokedTokenJtis.add(verified.jti);
       }
     }
+    clearAdminSessionCookie(req, res);
     res.json({ ok: true });
   });
 
@@ -973,7 +1189,7 @@ async function startServer() {
     requireAdminAuth,
     async (req: AuthedRequest, res: Response) => {
       const clientIp = req.ip || 'unknown';
-      if (isRateLimited(clientIp)) {
+      if (checkAuthRateLimited(clientIp)) {
         res.status(429).json({ error: 'Too many requests. Please wait before trying again.' });
         return;
       }
@@ -999,10 +1215,29 @@ async function startServer() {
         return;
       }
 
+      // Check if caller ALSO presents a verified central_admin Firebase ID token
+      let isVerifiedFirebaseAdmin = req.adminAuth?.via === 'firebase';
+      if (!isVerifiedFirebaseAdmin) {
+        const fbHeader = req.headers['x-firebase-id-token'];
+        if (typeof fbHeader === 'string' && fbHeader.trim().length > 0) {
+          const fbUser = await verifyFirebaseUserToken(fbHeader.trim());
+          if (fbUser) {
+            if (fbUser.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL) {
+              isVerifiedFirebaseAdmin = true;
+            } else {
+              const assigned = await lookupFirebaseRole(fbUser.uid, fbHeader.trim());
+              if (assigned.role === 'central_admin') {
+                isVerifiedFirebaseAdmin = true;
+              }
+            }
+          }
+        }
+      }
+
       const stored = readAdminStore();
 
-      // When signed in via username/password Bearer session, require currentPassword match against stored or env bootstrap password
-      if (req.adminAuth?.via === 'bearer') {
+      // When signed in solely via username/password session, require currentPassword match
+      if (!isVerifiedFirebaseAdmin && req.adminAuth?.via === 'bearer') {
         if (!currentPassword) {
           res.status(400).json({
             error: 'Current password is required to update credentials.',
@@ -1016,12 +1251,20 @@ async function startServer() {
             stored.passwordHash
           );
           if (!passOk) {
+            recordFailedAuthAttempt(clientIp);
             res.status(401).json({ error: 'Current password is incorrect.' });
             return;
           }
         } else if (isEnvConfigured()) {
           const expectedPass = process.env.ADMIN_PASSWORD || '';
-          if (!timingSafeEqualStrings(currentPassword, expectedPass)) {
+          const trimmedExpectedPass = expectedPass.trim();
+          const passOk =
+            timingSafeEqualStrings(currentPassword, expectedPass) ||
+            (trimmedExpectedPass.length > 0 &&
+              expectedPass !== trimmedExpectedPass &&
+              timingSafeEqualStrings(currentPassword, trimmedExpectedPass));
+          if (!passOk) {
+            recordFailedAuthAttempt(clientIp);
             res.status(401).json({ error: 'Current password is incorrect.' });
             return;
           }
@@ -1043,8 +1286,10 @@ async function startServer() {
           updatedAt: new Date().toISOString(),
         };
         writeAdminStore(nextRecord);
+        clearAuthAttempts(clientIp);
 
         const { token, expiresAt } = signAdminToken(newUsername, nextVersion);
+        setAdminSessionCookie(req, res, token);
         res.json({
           ok: true,
           token,
@@ -1235,17 +1480,23 @@ async function startServer() {
         !item ||
         !isValidEntityId(item.serviceId) ||
         typeof item.titleBn !== 'string' ||
-        typeof item.titleEn !== 'string'
+        item.titleBn.trim().length < 2 ||
+        typeof item.titleEn !== 'string' ||
+        item.titleEn.trim().length < 2 ||
+        typeof item.summaryBn !== 'string' ||
+        item.summaryBn.trim().length < 4 ||
+        typeof item.summaryEn !== 'string' ||
+        item.summaryEn.trim().length < 4
       ) {
         res.status(400).json({ error: 'Invalid service payload.' });
         return;
       }
       const current = readCmsStore();
       const existingList = Array.isArray(current.services) ? current.services : [];
-      const filtered = existingList.filter(
-        (s) => s.serviceId !== item.serviceId
-      );
-      const nextServices = [...filtered, item];
+      const exists = existingList.some((s) => s.serviceId === item.serviceId);
+      const nextServices = exists
+        ? existingList.map((s) => (s.serviceId === item.serviceId ? item : s))
+        : [...existingList, item];
       writeCmsStore({
         ...current,
         services: nextServices,
@@ -1285,15 +1536,23 @@ async function startServer() {
         !item ||
         !isValidEntityId(item.officeId) ||
         typeof item.nameBn !== 'string' ||
-        typeof item.nameEn !== 'string'
+        item.nameBn.trim().length < 2 ||
+        typeof item.nameEn !== 'string' ||
+        item.nameEn.trim().length < 2 ||
+        typeof item.division !== 'string' ||
+        item.division.trim().length < 2 ||
+        typeof item.district !== 'string' ||
+        item.district.trim().length < 2
       ) {
         res.status(400).json({ error: 'Invalid office payload.' });
         return;
       }
       const current = readCmsStore();
       const existingList = Array.isArray(current.offices) ? current.offices : [];
-      const filtered = existingList.filter((o) => o.officeId !== item.officeId);
-      const nextOffices = [...filtered, item];
+      const exists = existingList.some((o) => o.officeId === item.officeId);
+      const nextOffices = exists
+        ? existingList.map((o) => (o.officeId === item.officeId ? item : o))
+        : [...existingList, item];
       writeCmsStore({
         ...current,
         offices: nextOffices,
@@ -1333,15 +1592,21 @@ async function startServer() {
         !item ||
         !isValidEntityId(item.noticeId) ||
         typeof item.titleBn !== 'string' ||
-        typeof item.titleEn !== 'string'
+        item.titleBn.trim().length < 3 ||
+        typeof item.titleEn !== 'string' ||
+        item.titleEn.trim().length < 3 ||
+        typeof item.publishedDate !== 'string' ||
+        item.publishedDate.trim().length < 8
       ) {
         res.status(400).json({ error: 'Invalid notice payload.' });
         return;
       }
       const current = readCmsStore();
       const existingList = Array.isArray(current.notices) ? current.notices : [];
-      const filtered = existingList.filter((n) => n.noticeId !== item.noticeId);
-      const nextNotices = [...filtered, item];
+      const exists = existingList.some((n) => n.noticeId === item.noticeId);
+      const nextNotices = exists
+        ? existingList.map((n) => (n.noticeId === item.noticeId ? item : n))
+        : [item, ...existingList];
       writeCmsStore({
         ...current,
         notices: nextNotices,
@@ -1431,6 +1696,57 @@ async function startServer() {
     }
   );
 
+  app.put(
+    '/api/cms/statistics',
+    requireResearchOrAdminAuth,
+    (req: Request, res: Response) => {
+      const body = req.body as { statistics?: unknown };
+      if (!body || !Array.isArray(body.statistics)) {
+        res.status(400).json({ error: 'Invalid statistics array payload.' });
+        return;
+      }
+      const sanitized: Record<string, unknown>[] = [];
+      for (const raw of body.statistics.slice(0, 50)) {
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+        const item = raw as Record<string, unknown>;
+        if (!isValidEntityId(item.statId)) continue;
+        const scope = String(item.scope || '');
+        if (!['national', 'division', 'district'].includes(scope)) continue;
+        const regionNameBn =
+          typeof item.regionNameBn === 'string' ? item.regionNameBn.trim().slice(0, 100) : '';
+        const regionNameEn =
+          typeof item.regionNameEn === 'string' ? item.regionNameEn.trim().slice(0, 100) : '';
+        if (regionNameBn.length < 2 || regionNameEn.length < 2) continue;
+        const totalApplications = Math.max(0, Math.round(Number(item.totalApplications) || 0));
+        const activeBeneficiaries = Math.max(0, Math.round(Number(item.activeBeneficiaries) || 0));
+        const pct =
+          totalApplications > 0 ? Math.round((activeBeneficiaries / totalApplications) * 100) : 0;
+        sanitized.push({
+          statId: item.statId,
+          scope,
+          regionNameBn,
+          regionNameEn,
+          totalApplications,
+          activeBeneficiaries,
+          coverageRateLabel: `${pct}%`,
+        });
+      }
+
+      if (sanitized.length === 0) {
+        res.status(400).json({ error: 'At least one valid statistic record is required.' });
+        return;
+      }
+
+      const current = readCmsStore();
+      writeCmsStore({
+        ...current,
+        statistics: sanitized,
+        updatedAt: new Date().toISOString(),
+      });
+      res.json({ ok: true, statistics: sanitized });
+    }
+  );
+
   // -------------------------------------------------------
   // Portal Operational Endpoints (Applications, Tracking,
   // Complaints, Documents, Contact Inquiries)
@@ -1447,13 +1763,35 @@ async function startServer() {
           ? req.query.officeId
           : null;
 
-      let rows = actor.isAdmin
-        ? store.applications
-        : store.applications.filter((a) => a.applicantUid === actor.uid);
-
-      if (officeFilter) {
-        rows = rows.filter((a) => a.officeId === officeFilter);
+      let rows: ServerApplicationRecord[] = [];
+      if (actor.isAdmin) {
+        rows = officeFilter
+          ? store.applications.filter((a) => a.officeId === officeFilter)
+          : store.applications;
+      } else if (actor.role === 'office_staff') {
+        if (!actor.officeId || (officeFilter && officeFilter !== actor.officeId)) {
+          rows = [];
+        } else {
+          rows = store.applications.filter((a) => a.officeId === actor.officeId);
+        }
+      } else if (actor.role === 'researcher') {
+        const filtered = officeFilter
+          ? store.applications.filter((a) => a.officeId === officeFilter)
+          : store.applications;
+        rows = filtered.map((a) => ({
+          ...a,
+          applicantUid: 'protected',
+          applicantName: 'Research Record',
+          remarks: '',
+          formDetails: undefined,
+        }));
+      } else {
+        rows = store.applications.filter((a) => a.applicantUid === actor.uid);
+        if (officeFilter) {
+          rows = rows.filter((a) => a.officeId === officeFilter);
+        }
       }
+
       res.json({ applications: rows });
     }
   );
@@ -1650,12 +1988,61 @@ async function startServer() {
 
       const body = req.body as Record<string, unknown>;
       const store = readPortalStore();
-      const idx = store.applications.findIndex(
+      let idx = store.applications.findIndex(
         (a) => a.applicationId === applicationId
       );
+
       if (idx === -1) {
-        res.status(404).json({ error: 'Application not found.' });
-        return;
+        const fb = body?.fallbackRecord as Record<string, unknown> | undefined;
+        const canUpsertFromClient =
+          fb &&
+          typeof fb === 'object' &&
+          fb.applicationId === applicationId &&
+          isValidEntityId(fb.officeId) &&
+          isValidEntityId(fb.serviceId) &&
+          typeof fb.applicantName === 'string' &&
+          (actor.isAdmin || (actor.role === 'office_staff' && actor.officeId === fb.officeId));
+
+        if (!canUpsertFromClient) {
+          res.status(404).json({ error: 'Application not found.' });
+          return;
+        }
+
+        const nowIso = new Date().toISOString();
+        const fbStatus = ['submitted', 'under_review', 'approved', 'rejected'].includes(
+          String(fb.status)
+        )
+          ? (String(fb.status) as ServerApplicationRecord['status'])
+          : 'submitted';
+        const seeded: ServerApplicationRecord = {
+          applicationId,
+          trackingCode:
+            typeof fb.trackingCode === 'string' && /^[A-Z0-9-]{6,32}$/.test(fb.trackingCode)
+              ? fb.trackingCode
+              : `DSS-${new Date().getFullYear()}-SYNC`,
+          applicantUid: isValidEntityId(fb.applicantUid) ? fb.applicantUid : 'firestore-sync',
+          serviceId: fb.serviceId as string,
+          officeId: fb.officeId as string,
+          applicantName: (fb.applicantName as string).trim().slice(0, 100) || 'Applicant',
+          division:
+            typeof fb.division === 'string' && fb.division.trim().length >= 2
+              ? fb.division.trim().slice(0, 60)
+              : 'Dhaka',
+          district:
+            typeof fb.district === 'string' && fb.district.trim().length >= 2
+              ? fb.district.trim().slice(0, 60)
+              : 'Dhaka',
+          status: fbStatus,
+          remarks: typeof fb.remarks === 'string' ? fb.remarks.trim().slice(0, 300) : '',
+          submittedDateLabel:
+            typeof fb.submittedDateLabel === 'string' && fb.submittedDateLabel.length >= 8
+              ? fb.submittedDateLabel.slice(0, 16)
+              : nowIso.slice(0, 10),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        store.applications = [seeded, ...store.applications].slice(0, 500);
+        idx = 0;
       }
 
       const existing = store.applications[idx];
@@ -1663,17 +2050,17 @@ async function startServer() {
         typeof body?.remarks === 'string'
           ? body.remarks.trim().slice(0, 300)
           : existing.remarks;
+      const nextStatus = body?.status;
+      const validStatuses = ['submitted', 'under_review', 'approved', 'rejected'];
+      if (
+        nextStatus !== undefined &&
+        (typeof nextStatus !== 'string' || !validStatuses.includes(nextStatus))
+      ) {
+        res.status(400).json({ error: 'Invalid application status.' });
+        return;
+      }
 
       if (actor.isAdmin) {
-        const nextStatus = body?.status;
-        const validStatuses = ['submitted', 'under_review', 'approved', 'rejected'];
-        if (
-          nextStatus !== undefined &&
-          (typeof nextStatus !== 'string' || !validStatuses.includes(nextStatus))
-        ) {
-          res.status(400).json({ error: 'Invalid application status.' });
-          return;
-        }
         const updated: ServerApplicationRecord = {
           ...existing,
           status:
@@ -1689,7 +2076,47 @@ async function startServer() {
         return;
       }
 
-      if (existing.applicantUid === actor.uid && existing.status === 'submitted') {
+      if (
+        actor.role === 'office_staff' &&
+        actor.officeId &&
+        existing.officeId === actor.officeId
+      ) {
+        if (existing.status === 'approved' || existing.status === 'rejected') {
+          res.status(403).json({
+            error: 'Finalized applications cannot be modified by field staff.',
+          });
+          return;
+        }
+        const resolvedStatus =
+          (nextStatus as ServerApplicationRecord['status'] | undefined) ||
+          existing.status;
+        if (
+          nextStatus !== undefined &&
+          !['under_review', 'approved', 'rejected'].includes(resolvedStatus)
+        ) {
+          res.status(403).json({
+            error: 'Office staff can only move applications to under_review, approved, or rejected.',
+          });
+          return;
+        }
+        const updated: ServerApplicationRecord = {
+          ...existing,
+          status: resolvedStatus,
+          remarks: nextRemarks,
+          updatedAt: new Date().toISOString(),
+        };
+        const nextApps = [...store.applications];
+        nextApps[idx] = updated;
+        writePortalStore({ ...store, applications: nextApps, updatedAt: updated.updatedAt });
+        res.json({ ok: true, application: updated });
+        return;
+      }
+
+      if (
+        existing.applicantUid === actor.uid &&
+        existing.status === 'submitted' &&
+        (nextStatus === undefined || nextStatus === 'submitted')
+      ) {
         const updated: ServerApplicationRecord = {
           ...existing,
           remarks: nextRemarks,
@@ -1706,7 +2133,7 @@ async function startServer() {
     }
   );
 
-  // Public non-PII status tracking lookup (masks applicant name unless owner/admin)
+  // Public non-PII status tracking lookup (masks applicant name unless owner/admin/office staff)
   app.get('/api/applications/track/:code', async (req: Request, res: Response) => {
     const rawCode = typeof req.params.code === 'string' ? req.params.code.trim().toUpperCase() : '';
     if (!/^[A-Z0-9-]{4,32}$/.test(rawCode)) {
@@ -1725,7 +2152,10 @@ async function startServer() {
 
     const actor = await resolvePortalActor(req);
     const canViewName = Boolean(
-      actor && (actor.isAdmin || actor.uid === match.applicantUid)
+      actor &&
+        (actor.isAdmin ||
+          actor.uid === match.applicantUid ||
+          (actor.role === 'office_staff' && actor.officeId === match.officeId))
     );
 
     res.json({
@@ -1753,9 +2183,16 @@ async function startServer() {
     (req: AuthedRequest, res: Response) => {
       const actor = req.portalActor!;
       const store = readPortalStore();
-      const rows = actor.isAdmin
-        ? store.complaints
-        : store.complaints.filter((c) => c.citizenUid === actor.uid);
+      let rows: ServerComplaintRecord[];
+      if (actor.isAdmin) {
+        rows = store.complaints;
+      } else if (actor.role === 'office_staff') {
+        rows = actor.officeId
+          ? store.complaints.filter((c) => c.officeId === actor.officeId)
+          : [];
+      } else {
+        rows = store.complaints.filter((c) => c.citizenUid === actor.uid);
+      }
       res.json({ complaints: rows });
     }
   );
@@ -1807,8 +2244,9 @@ async function startServer() {
 
   app.patch(
     '/api/complaints/:complaintId',
-    requireAdminAuth,
-    (req: Request, res: Response) => {
+    requireUserOrAdminAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.portalActor!;
       const complaintId = req.params.complaintId;
       if (!isValidEntityId(complaintId)) {
         res.status(400).json({ error: 'Invalid complaintId.' });
@@ -1821,15 +2259,62 @@ async function startServer() {
       }
 
       const store = readPortalStore();
-      const idx = store.complaints.findIndex((c) => c.complaintId === complaintId);
+      let idx = store.complaints.findIndex((c) => c.complaintId === complaintId);
       if (idx === -1) {
-        res.status(404).json({ error: 'Complaint not found.' });
-        return;
+        const fb = req.body?.fallbackRecord as Record<string, unknown> | undefined;
+        const canUpsert =
+          fb &&
+          typeof fb === 'object' &&
+          fb.complaintId === complaintId &&
+          isValidEntityId(fb.officeId) &&
+          typeof fb.subject === 'string' &&
+          (actor.isAdmin || (actor.role === 'office_staff' && actor.officeId === fb.officeId));
+        if (!canUpsert) {
+          res.status(404).json({ error: 'Complaint not found.' });
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const seeded: ServerComplaintRecord = {
+          complaintId,
+          citizenUid: isValidEntityId(fb.citizenUid) ? fb.citizenUid : 'firestore-sync',
+          officeId: fb.officeId as string,
+          subject: (fb.subject as string).trim().slice(0, 140) || 'Complaint',
+          description:
+            typeof fb.description === 'string'
+              ? fb.description.trim().slice(0, 1000)
+              : 'Synced complaint record',
+          status: ['open', 'in_progress', 'resolved'].includes(String(fb.status))
+            ? (String(fb.status) as ServerComplaintRecord['status'])
+            : 'open',
+          createdDateLabel:
+            typeof fb.createdDateLabel === 'string' && fb.createdDateLabel.length >= 8
+              ? fb.createdDateLabel.slice(0, 16)
+              : nowIso.slice(0, 10),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        store.complaints = [seeded, ...store.complaints].slice(0, 500);
+        idx = 0;
       }
+
+      const existing = store.complaints[idx];
+      if (!actor.isAdmin) {
+        const staffAllowed =
+          actor.role === 'office_staff' &&
+          Boolean(actor.officeId) &&
+          existing.officeId === actor.officeId &&
+          existing.status !== 'resolved' &&
+          ['in_progress', 'resolved'].includes(String(nextStatus));
+        if (!staffAllowed) {
+          res.status(403).json({ error: 'Forbidden: Insufficient permissions to update complaint.' });
+          return;
+        }
+      }
+
       const nowIso = new Date().toISOString();
       const nextList = [...store.complaints];
       nextList[idx] = {
-        ...nextList[idx],
+        ...existing,
         status: nextStatus as ServerComplaintRecord['status'],
         updatedAt: nowIso,
       };
@@ -1844,9 +2329,10 @@ async function startServer() {
     (req: AuthedRequest, res: Response) => {
       const actor = req.portalActor!;
       const store = readPortalStore();
-      const rows = actor.isAdmin
-        ? store.documents
-        : store.documents.filter((d) => d.ownerUid === actor.uid);
+      const rows =
+        actor.isAdmin || actor.role === 'office_staff'
+          ? store.documents
+          : store.documents.filter((d) => d.ownerUid === actor.uid);
       res.json({ documents: rows });
     }
   );
@@ -1897,8 +2383,13 @@ async function startServer() {
 
   app.patch(
     '/api/documents/:documentId',
-    requireAdminAuth,
-    (req: Request, res: Response) => {
+    requireUserOrAdminAuth,
+    (req: AuthedRequest, res: Response) => {
+      const actor = req.portalActor!;
+      if (!actor.isAdmin && actor.role !== 'office_staff') {
+        res.status(403).json({ error: 'Forbidden: Staff or admin permission required.' });
+        return;
+      }
       const documentId = req.params.documentId;
       if (!isValidEntityId(documentId)) {
         res.status(400).json({ error: 'Invalid documentId.' });
@@ -1911,11 +2402,41 @@ async function startServer() {
       }
 
       const store = readPortalStore();
-      const idx = store.documents.findIndex((d) => d.documentId === documentId);
+      let idx = store.documents.findIndex((d) => d.documentId === documentId);
       if (idx === -1) {
-        res.status(404).json({ error: 'Document not found.' });
-        return;
+        const fb = req.body?.fallbackRecord as Record<string, unknown> | undefined;
+        const validTypes = ['nid_copy', 'birth_cert', 'income_cert', 'medical_cert', 'photo'];
+        const canUpsert =
+          fb &&
+          typeof fb === 'object' &&
+          fb.documentId === documentId &&
+          isValidEntityId(fb.applicationId) &&
+          typeof fb.fileName === 'string';
+        if (!canUpsert) {
+          res.status(404).json({ error: 'Document not found.' });
+          return;
+        }
+        const nowIso = new Date().toISOString();
+        const seeded: ServerDocumentRecord = {
+          documentId,
+          ownerUid: isValidEntityId(fb.ownerUid) ? fb.ownerUid : 'firestore-sync',
+          applicationId: fb.applicationId as string,
+          docType: validTypes.includes(String(fb.docType))
+            ? (String(fb.docType) as ServerDocumentRecord['docType'])
+            : 'nid_copy',
+          fileName: (fb.fileName as string).trim().slice(0, 120) || 'document',
+          verifiedStatus: 'pending',
+          uploadedDateLabel:
+            typeof fb.uploadedDateLabel === 'string' && fb.uploadedDateLabel.length >= 8
+              ? fb.uploadedDateLabel.slice(0, 16)
+              : nowIso.slice(0, 10),
+          createdAt: nowIso,
+          updatedAt: nowIso,
+        };
+        store.documents = [seeded, ...store.documents].slice(0, 500);
+        idx = 0;
       }
+
       const nowIso = new Date().toISOString();
       const nextList = [...store.documents];
       nextList[idx] = {

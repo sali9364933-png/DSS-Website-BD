@@ -45,6 +45,8 @@ export function DashboardLayout({
             <img
               src={brandLogoUrl}
               alt={portalTitle}
+              loading="eager"
+              decoding="async"
               className="w-8 h-8 object-contain shrink-0"
             />
           )}

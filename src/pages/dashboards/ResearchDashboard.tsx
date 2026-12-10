@@ -9,64 +9,61 @@ import {
   CheckCircle2,
 } from 'lucide-react';
 import {
-  collection,
   doc,
-  getDocs,
-  limit,
-  query,
+  getDoc,
   serverTimestamp,
   setDoc,
+  updateDoc,
 } from 'firebase/firestore';
 import { useApp } from '../../context/AppContext';
-import { db } from '../../lib/firebase';
-import { DEMO_STATISTICS } from '../../data/demoData';
+import { db, isFirestoreOfflineError } from '../../lib/firebase';
 import { ServiceApplication, StatisticsSummary } from '../../types/dss';
 import { DashboardLayout, DashboardNavItem } from '../../components/layout/DashboardLayout';
 import { ErrorAlert } from '../../components/ui/StateDisplay';
 
 export function ResearchDashboard() {
-  const { lang, user, isAdmin, officesList, getUserAuthHeaders, t } = useApp();
+  const {
+    lang,
+    user,
+    isResearcher,
+    adminSession,
+    invalidateAdminSession,
+    officesList,
+    statisticsList,
+    setStatisticsListState,
+    refreshPublicCatalog,
+    getUserAuthHeaders,
+    t,
+  } = useApp();
   const [section, setSection] = useState('national');
-  const [statsList, setStatsList] = useState<StatisticsSummary[]>(DEMO_STATISTICS);
   const [liveApps, setLiveApps] = useState<ServiceApplication[]>([]);
   const [saving, setSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const [editStatId, setEditStatId] = useState(DEMO_STATISTICS[0].statId);
-  const [editAppsVal, setEditAppsVal] = useState(String(DEMO_STATISTICS[0].totalApplications));
-  const [editBenVal, setEditBenVal] = useState(String(DEMO_STATISTICS[0].activeBeneficiaries));
+  const [editStatId, setEditStatId] = useState(statisticsList[0]?.statId || 'stat-dhaka');
+  const [editAppsVal, setEditAppsVal] = useState(String(statisticsList[0]?.totalApplications ?? 0));
+  const [editBenVal, setEditBenVal] = useState(String(statisticsList[0]?.activeBeneficiaries ?? 0));
+
+  useEffect(() => {
+    const found = statisticsList.find((s) => s.statId === editStatId) || statisticsList[0];
+    if (found) {
+      if (found.statId !== editStatId) setEditStatId(found.statId);
+      setEditAppsVal(String(found.totalApplications));
+      setEditBenVal(String(found.activeBeneficiaries));
+    }
+  }, [statisticsList, editStatId]);
 
   const loadAnalyticsData = useCallback(async () => {
     try {
-      const statSnap = await getDocs(query(collection(db, 'statistics'), limit(30))).catch(
-        () => null
-      );
-      if (statSnap && !statSnap.empty) {
-        const fsStats: StatisticsSummary[] = statSnap.docs.map((d) => {
-          const x = d.data();
-          const apps = Number(x.totalApplications || 0);
-          const ben = Number(x.activeBeneficiaries || 0);
-          const pct = apps > 0 ? Math.round((ben / apps) * 100) : 0;
-          return {
-            statId: x.statId,
-            scope: x.scope,
-            regionNameBn: x.regionNameBn,
-            regionNameEn: x.regionNameEn,
-            totalApplications: apps,
-            activeBeneficiaries: ben,
-            coverageRateLabel: `${pct}%`,
-          };
-        });
-        const map = new Map<string, StatisticsSummary>();
-        DEMO_STATISTICS.forEach((s) => map.set(s.statId, s));
-        fsStats.forEach((s) => map.set(s.statId, s));
-        setStatsList(Array.from(map.values()));
-      }
+      await refreshPublicCatalog();
 
-      if (isAdmin) {
+      if (isResearcher) {
         const headers = await getUserAuthHeaders();
         const resp = await fetch('/api/applications', { headers }).catch(() => null);
+        if (resp?.status === 401 && adminSession) {
+          invalidateAdminSession('Session expired. Please sign in again.');
+        }
         if (resp?.ok) {
           const data = (await resp.json()) as { applications?: ServiceApplication[] };
           if (Array.isArray(data.applications)) {
@@ -77,20 +74,20 @@ export function ResearchDashboard() {
     } catch {
       // Fallback cleanly to baseline statistics
     }
-  }, [isAdmin, getUserAuthHeaders]);
+  }, [refreshPublicCatalog, isResearcher, adminSession, invalidateAdminSession, getUserAuthHeaders]);
 
   useEffect(() => {
     loadAnalyticsData();
   }, [loadAnalyticsData]);
 
   const totals = useMemo(() => {
-    const apps = statsList.reduce((sum, s) => sum + s.totalApplications, 0);
-    const bens = statsList.reduce((sum, s) => sum + s.activeBeneficiaries, 0);
+    const apps = statisticsList.reduce((sum, s) => sum + s.totalApplications, 0);
+    const bens = statisticsList.reduce((sum, s) => sum + s.activeBeneficiaries, 0);
     const coverage = apps > 0 ? Math.round((bens / apps) * 100) : 0;
     return { apps, bens, coverage };
-  }, [statsList]);
+  }, [statisticsList]);
 
-  const maxApps = Math.max(1, ...statsList.map((s) => s.totalApplications));
+  const maxApps = Math.max(1, ...statisticsList.map((s) => s.totalApplications));
 
   const districtRows = useMemo(() => {
     const byDistrict = new Map<
@@ -125,43 +122,88 @@ export function ResearchDashboard() {
 
   const handleSaveDivisionStat = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!user) return;
+    if (!user && !adminSession) return;
     setErrorMsg(null);
     setSuccessMsg(null);
-    const target = statsList.find((s) => s.statId === editStatId);
+    const target = statisticsList.find((s) => s.statId === editStatId);
     if (!target) return;
 
     const totalApplications = Math.max(0, Math.round(Number(editAppsVal) || 0));
     const activeBeneficiaries = Math.max(0, Math.round(Number(editBenVal) || 0));
     const pct = totalApplications > 0 ? Math.round((activeBeneficiaries / totalApplications) * 100) : 0;
 
+    const nextList: StatisticsSummary[] = statisticsList.map((s) =>
+      s.statId === target.statId
+        ? {
+            ...s,
+            totalApplications,
+            activeBeneficiaries,
+            coverageRateLabel: `${pct}%`,
+          }
+        : s
+    );
+
     setSaving(true);
     try {
-      await setDoc(doc(db, 'statistics', target.statId), {
-        statId: target.statId,
-        scope: target.scope,
-        regionNameBn: target.regionNameBn,
-        regionNameEn: target.regionNameEn,
-        totalApplications,
-        activeBeneficiaries,
-        updatedAt: serverTimestamp(),
-      });
-      setStatsList((prev) =>
-        prev.map((s) =>
-          s.statId === target.statId
-            ? {
-                ...s,
-                totalApplications,
-                activeBeneficiaries,
-                coverageRateLabel: `${pct}%`,
-              }
-            : s
-        )
-      );
+      const headers = await getUserAuthHeaders();
+      const resp = await fetch('/api/cms/statistics', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json', ...headers },
+        body: JSON.stringify({ statistics: nextList }),
+      }).catch(() => null);
+
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession('Session expired. Please sign in again.');
+      }
+      if (resp && !resp.ok && !user) {
+        const d = (await resp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(d.error || 'Failed to persist statistics on server.');
+      }
+
+      let fsSaved = false;
+      if (user) {
+        try {
+          const statRef = doc(db, 'statistics', target.statId);
+          const snap = await getDoc(statRef).catch(() => null);
+          if (snap?.exists()) {
+            await updateDoc(statRef, {
+              totalApplications,
+              activeBeneficiaries,
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            await setDoc(statRef, {
+              statId: target.statId,
+              scope: target.scope,
+              regionNameBn: target.regionNameBn,
+              regionNameEn: target.regionNameEn,
+              totalApplications,
+              activeBeneficiaries,
+              coverageRateLabel: `${pct}%`,
+              updatedAt: serverTimestamp(),
+            });
+          }
+          fsSaved = true;
+        } catch (fsErr) {
+          if (!resp?.ok && !isFirestoreOfflineError(fsErr)) {
+            throw fsErr;
+          }
+        }
+      }
+
+      if (!resp?.ok && !fsSaved) {
+        throw new Error(
+          lang === 'bn'
+            ? 'পরিসংখ্যান সার্ভার বা ডাটাবেজে সংরক্ষণ করা যায়নি।'
+            : 'Unable to save statistics to server or Firestore.'
+        );
+      }
+
+      setStatisticsListState(nextList);
       setSuccessMsg(
         lang === 'bn'
-          ? 'বিভাগীয় পরিসংখ্যান ফায়ারস্টোরে হালনাগাদ হয়েছে।'
-          : 'Division statistics updated in Firestore.'
+          ? 'বিভাগীয় পরিসংখ্যান সফলভাবে হালনাগাদ হয়েছে।'
+          : 'Division statistics updated successfully.'
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Unable to save statistics.');
@@ -175,7 +217,7 @@ export function ResearchDashboard() {
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
     const rows = [
       header.join(','),
-      ...statsList.map((s) =>
+      ...statisticsList.map((s) =>
         [
           s.statId,
           s.scope,
@@ -296,7 +338,7 @@ export function ResearchDashboard() {
                   : 'National Application vs Beneficiary Coverage'}
               </h2>
               <div className="space-y-4">
-                {statsList.map((stat) => {
+                {statisticsList.map((stat) => {
                   const appPct = Math.round((stat.totalApplications / maxApps) * 100);
                   const benPct = Math.round((stat.activeBeneficiaries / maxApps) * 100);
                   return (
@@ -330,7 +372,7 @@ export function ResearchDashboard() {
         {/* TAB 2: DIVISION */}
         {section === 'division' && (
           <div className="space-y-6">
-            {user && (
+            {isResearcher && (
               <form
                 onSubmit={handleSaveDivisionStat}
                 className="bg-white border border-emerald-900/10 rounded-2xl p-6 grid grid-cols-1 sm:grid-cols-4 gap-4 items-end"
@@ -344,7 +386,7 @@ export function ResearchDashboard() {
                     onChange={(e) => {
                       const nextId = e.target.value;
                       setEditStatId(nextId);
-                      const found = statsList.find((s) => s.statId === nextId);
+                      const found = statisticsList.find((s) => s.statId === nextId);
                       if (found) {
                         setEditAppsVal(String(found.totalApplications));
                         setEditBenVal(String(found.activeBeneficiaries));
@@ -352,7 +394,7 @@ export function ResearchDashboard() {
                     }}
                     className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs bg-white"
                   >
-                    {statsList.map((s) => (
+                    {statisticsList.map((s) => (
                       <option key={s.statId} value={s.statId}>
                         {lang === 'bn' ? s.regionNameBn : s.regionNameEn}
                       </option>
@@ -415,7 +457,7 @@ export function ResearchDashboard() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-emerald-900/10">
-                  {statsList.map((row) => (
+                  {statisticsList.map((row) => (
                     <tr key={row.statId} className="hover:bg-[#F7FAF8]">
                       <td className="py-3.5 pr-4 font-semibold text-[#263B30]">
                         {lang === 'bn' ? row.regionNameBn : row.regionNameEn}
@@ -486,7 +528,7 @@ export function ResearchDashboard() {
                 {lang === 'bn' ? 'বিভাগ ভিত্তিক কভারেজ অনুপাত (%)' : 'Division Coverage Ratio (%)'}
               </h2>
               <div className="space-y-3.5">
-                {statsList.map((stat) => {
+                {statisticsList.map((stat) => {
                   const pct =
                     stat.totalApplications > 0
                       ? Math.min(100, Math.round((stat.activeBeneficiaries / stat.totalApplications) * 100))

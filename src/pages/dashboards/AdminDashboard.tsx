@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   LayoutDashboard,
   FileText,
@@ -41,12 +41,11 @@ import { useApp } from '../../context/AppContext';
 import {
   db,
   firebaseArchitectureReadiness,
+  isFirestoreOfflineError,
 } from '../../lib/firebase';
 import { DEFAULT_SITE_CONTENT } from '../../data/defaultSiteContent';
 import {
-  DEMO_STATISTICS,
-} from '../../data/demoData';
-import {
+  BLUEPRINT_CONSTRAINTS,
   CitizenComplaint,
   CitizenDocumentMeta,
   DssOffice,
@@ -91,6 +90,30 @@ function formatTsDate(raw: unknown): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+function parseUpdatedAtMs(raw: unknown): number {
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'toMillis' in raw &&
+    typeof (raw as { toMillis?: () => number }).toMillis === 'function'
+  ) {
+    return (raw as { toMillis: () => number }).toMillis();
+  }
+  if (
+    raw &&
+    typeof raw === 'object' &&
+    'toDate' in raw &&
+    typeof (raw as { toDate?: () => Date }).toDate === 'function'
+  ) {
+    return (raw as { toDate: () => Date }).toDate().getTime();
+  }
+  if (typeof raw === 'string') {
+    const t = Date.parse(raw);
+    return Number.isNaN(t) ? 0 : t;
+  }
+  return 0;
+}
+
 export function AdminDashboard() {
   const {
     lang,
@@ -98,6 +121,7 @@ export function AdminDashboard() {
     role,
     adminSession,
     adminAuthStatus,
+    invalidateAdminSession,
     setupAdminCredentials,
     updateAdminCredentials,
     getAdminAuthHeaders,
@@ -110,6 +134,7 @@ export function AdminDashboard() {
     setOfficesListState,
     noticesList,
     setNoticesListState,
+    statisticsList,
     refreshPublicCatalog,
   } = useApp();
 
@@ -117,6 +142,7 @@ export function AdminDashboard() {
   const [cmsGroup, setCmsGroup] = useState<CmsGroup>('contact');
   const [editLang, setEditLang] = useState<'bn' | 'en'>('bn');
   const [draft, setDraft] = useState<SiteContentDocument>(siteContent);
+  const isCmsDirtyRef = useRef(false);
 
   const [saving, setSaving] = useState(false);
   const [opsLoading, setOpsLoading] = useState(false);
@@ -156,10 +182,12 @@ export function AdminDashboard() {
   const [roleOfficeInput, setRoleOfficeInput] = useState('off-dhaka-metro');
 
   useEffect(() => {
-    setDraft(siteContent);
+    if (!isCmsDirtyRef.current) {
+      setDraft(siteContent);
+    }
   }, [siteContent]);
 
-  const credUsernameInitializedRef = React.useRef(false);
+  const credUsernameInitializedRef = useRef(false);
   useEffect(() => {
     const initialUsername = adminAuthStatus?.username || adminSession?.username;
     if (!credUsernameInitializedRef.current && initialUsername) {
@@ -180,20 +208,39 @@ export function AdminDashboard() {
         fetch('/api/contact', { headers }).catch(() => null),
       ]);
 
-      let serverApps: ServiceApplication[] = [];
-      let serverCmps: CitizenComplaint[] = [];
-      let serverDocs: CitizenDocumentMeta[] = [];
+      if (
+        adminSession &&
+        (appResp?.status === 401 ||
+          cmpResp?.status === 401 ||
+          docResp?.status === 401 ||
+          contactResp?.status === 401)
+      ) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+        return;
+      }
+
+      type ServerAppRow = ServiceApplication & { updatedAt?: string; createdAt?: string };
+      type ServerCmpRow = CitizenComplaint & { updatedAt?: string; createdAt?: string };
+      type ServerDocRow = CitizenDocumentMeta & { updatedAt?: string; createdAt?: string };
+
+      let serverApps: ServerAppRow[] = [];
+      let serverCmps: ServerCmpRow[] = [];
+      let serverDocs: ServerDocRow[] = [];
 
       if (appResp?.ok) {
-        const d = (await appResp.json()) as { applications?: ServiceApplication[] };
+        const d = (await appResp.json()) as { applications?: ServerAppRow[] };
         serverApps = Array.isArray(d.applications) ? d.applications : [];
       }
       if (cmpResp?.ok) {
-        const d = (await cmpResp.json()) as { complaints?: CitizenComplaint[] };
+        const d = (await cmpResp.json()) as { complaints?: ServerCmpRow[] };
         serverCmps = Array.isArray(d.complaints) ? d.complaints : [];
       }
       if (docResp?.ok) {
-        const d = (await docResp.json()) as { documents?: CitizenDocumentMeta[] };
+        const d = (await docResp.json()) as { documents?: ServerDocRow[] };
         serverDocs = Array.isArray(d.documents) ? d.documents : [];
       }
       if (contactResp?.ok) {
@@ -201,9 +248,9 @@ export function AdminDashboard() {
         setInquiries(Array.isArray(d.contacts) ? d.contacts : []);
       }
 
-      let fsApps: ServiceApplication[] = [];
-      let fsCmps: CitizenComplaint[] = [];
-      let fsDocs: CitizenDocumentMeta[] = [];
+      let fsApps: (ServiceApplication & { updatedAtMs: number })[] = [];
+      let fsCmps: (CitizenComplaint & { updatedAtMs: number })[] = [];
+      let fsDocs: (CitizenDocumentMeta & { updatedAtMs: number })[] = [];
 
       if (user && role === 'central_admin') {
         const [aSnap, cSnap, dSnap, uSnap, rSnap] = await Promise.all([
@@ -230,6 +277,7 @@ export function AdminDashboard() {
               remarks: data.remarks || '',
               submittedDateLabel: formatTsDate(data.createdAt),
               ...(data.formDetails ? { formDetails: data.formDetails } : {}),
+              updatedAtMs: parseUpdatedAtMs(data.updatedAt || data.createdAt),
             };
           });
         }
@@ -244,6 +292,7 @@ export function AdminDashboard() {
               description: data.description,
               status: data.status,
               createdDateLabel: formatTsDate(data.createdAt),
+              updatedAtMs: parseUpdatedAtMs(data.updatedAt || data.createdAt),
             };
           });
         }
@@ -258,6 +307,7 @@ export function AdminDashboard() {
               fileName: data.fileName,
               verifiedStatus: data.verifiedStatus,
               uploadedDateLabel: formatTsDate(data.createdAt),
+              updatedAtMs: parseUpdatedAtMs(data.updatedAt || data.createdAt),
             };
           });
         }
@@ -290,10 +340,27 @@ export function AdminDashboard() {
         }
       }
 
-      const appMap = new Map<string, ServiceApplication>();
+      const appMap = new Map<string, ServiceApplication & { updatedAtMs: number }>();
       fsApps.forEach((a) => appMap.set(a.applicationId, a));
-      serverApps.forEach((a) => appMap.set(a.applicationId, a));
-      const mergedApps = Array.from(appMap.values());
+      serverApps.forEach((a) => {
+        const srvMs = parseUpdatedAtMs(a.updatedAt || a.createdAt);
+        const existing = appMap.get(a.applicationId);
+        if (!existing || srvMs >= existing.updatedAtMs) {
+          appMap.set(a.applicationId, {
+            ...a,
+            formDetails: a.formDetails || existing?.formDetails,
+            updatedAtMs: srvMs,
+          });
+        } else if (a.formDetails && !existing.formDetails) {
+          appMap.set(a.applicationId, {
+            ...existing,
+            formDetails: a.formDetails,
+          });
+        }
+      });
+      const mergedApps: ServiceApplication[] = Array.from(appMap.values()).map(
+        ({ updatedAtMs: _ignore, ...rest }) => rest
+      );
       setApplications(mergedApps);
       const remarksInit: Record<string, string> = {};
       mergedApps.forEach((a) => {
@@ -301,19 +368,35 @@ export function AdminDashboard() {
       });
       setAppRemarksDraft(remarksInit);
 
-      const cmpMap = new Map<string, CitizenComplaint>();
+      const cmpMap = new Map<string, CitizenComplaint & { updatedAtMs: number }>();
       fsCmps.forEach((c) => cmpMap.set(c.complaintId, c));
-      serverCmps.forEach((c) => cmpMap.set(c.complaintId, c));
-      setComplaints(Array.from(cmpMap.values()));
+      serverCmps.forEach((c) => {
+        const srvMs = parseUpdatedAtMs(c.updatedAt || c.createdAt);
+        const existing = cmpMap.get(c.complaintId);
+        if (!existing || srvMs >= existing.updatedAtMs) {
+          cmpMap.set(c.complaintId, { ...c, updatedAtMs: srvMs });
+        }
+      });
+      setComplaints(
+        Array.from(cmpMap.values()).map(({ updatedAtMs: _ignore, ...rest }) => rest)
+      );
 
-      const docMap = new Map<string, CitizenDocumentMeta>();
+      const docMap = new Map<string, CitizenDocumentMeta & { updatedAtMs: number }>();
       fsDocs.forEach((d) => docMap.set(d.documentId, d));
-      serverDocs.forEach((d) => docMap.set(d.documentId, d));
-      setDocuments(Array.from(docMap.values()));
+      serverDocs.forEach((d) => {
+        const srvMs = parseUpdatedAtMs(d.updatedAt || d.createdAt);
+        const existing = docMap.get(d.documentId);
+        if (!existing || srvMs >= existing.updatedAtMs) {
+          docMap.set(d.documentId, { ...d, updatedAtMs: srvMs });
+        }
+      });
+      setDocuments(
+        Array.from(docMap.values()).map(({ updatedAtMs: _ignore, ...rest }) => rest)
+      );
     } finally {
       setOpsLoading(false);
     }
-  }, [user, role, adminSession, getAdminAuthHeaders]);
+  }, [user, role, lang, adminSession, getAdminAuthHeaders, invalidateAdminSession]);
 
   useEffect(() => {
     loadOperationalData();
@@ -382,6 +465,7 @@ export function AdminDashboard() {
     key: K,
     value: SiteLocaleContent[K]
   ) => {
+    isCmsDirtyRef.current = true;
     setDraft((prev) => ({
       ...prev,
       [locale]: {
@@ -498,10 +582,18 @@ export function AdminDashboard() {
         }),
       });
       if (!resp.ok) {
+        if (resp.status === 401 && adminSession) {
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Admin session expired. Please sign in again.'
+          );
+        }
         const errData = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(errData.error || 'Failed to save site content');
       }
 
+      isCmsDirtyRef.current = false;
       setSiteContentState({
         docId: 'main',
         contact: cleanContact,
@@ -513,26 +605,30 @@ export function AdminDashboard() {
       });
 
       if (user && role === 'central_admin') {
-        const firestorePayload = {
-          docId: 'main',
-          contact: cleanContact,
-          bn: draft.bn,
-          en: draft.en,
-          media: draft.media,
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
-        };
-        await setDoc(doc(db, 'siteContent', 'main'), firestorePayload);
+        try {
+          const firestorePayload = {
+            docId: 'main',
+            contact: cleanContact,
+            bn: draft.bn,
+            en: draft.en,
+            media: draft.media,
+            updatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          };
+          await setDoc(doc(db, 'siteContent', 'main'), firestorePayload);
 
-        const logId = `log-cms-${Date.now()}`;
-        await setDoc(doc(db, 'auditLogs', logId), {
-          logId,
-          actorUid: user.uid,
-          action: 'UPDATE_SITE_CONTENT',
-          targetCollection: 'siteContent',
-          targetId: 'main',
-          createdAt: serverTimestamp(),
-        });
+          const logId = `log-cms-${Date.now()}`;
+          await setDoc(doc(db, 'auditLogs', logId), {
+            logId,
+            actorUid: user.uid,
+            action: 'UPDATE_SITE_CONTENT',
+            targetCollection: 'siteContent',
+            targetId: 'main',
+            createdAt: serverTimestamp(),
+          });
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
 
       setSaveSuccess(
@@ -576,10 +672,18 @@ export function AdminDashboard() {
         }),
       });
       if (!resp.ok) {
+        if (resp.status === 401 && adminSession) {
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Admin session expired. Please sign in again.'
+          );
+        }
         const errData = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(errData.error || 'Failed to save media configuration');
       }
 
+      isCmsDirtyRef.current = false;
       setSiteContentState({
         docId: 'main',
         contact: draft.contact,
@@ -591,15 +695,19 @@ export function AdminDashboard() {
       });
 
       if (user && role === 'central_admin') {
-        await setDoc(doc(db, 'siteContent', 'main'), {
-          docId: 'main',
-          contact: draft.contact,
-          bn: draft.bn,
-          en: draft.en,
-          media: nextMedia,
-          updatedBy: user.uid,
-          updatedAt: serverTimestamp(),
-        });
+        try {
+          await setDoc(doc(db, 'siteContent', 'main'), {
+            docId: 'main',
+            contact: draft.contact,
+            bn: draft.bn,
+            en: draft.en,
+            media: nextMedia,
+            updatedBy: user.uid,
+            updatedAt: serverTimestamp(),
+          });
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
 
       if (customSuccess) {
@@ -627,6 +735,13 @@ export function AdminDashboard() {
       body: JSON.stringify(next),
     });
     if (!resp.ok) {
+      if (resp.status === 401 && adminSession) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+      }
       const errData = (await resp.json().catch(() => ({}))) as { error?: string };
       throw new Error(errData.error || 'Failed to sync catalog');
     }
@@ -638,7 +753,7 @@ export function AdminDashboard() {
     setErrorMsg(null);
     try {
       const authHeaders = await getAdminAuthHeaders();
-      await fetch('/api/cms/seed', {
+      const seedResp = await fetch('/api/cms/seed', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -650,57 +765,72 @@ export function AdminDashboard() {
           notices: noticesList,
         }),
       });
+      if (!seedResp.ok) {
+        if (seedResp.status === 401 && adminSession) {
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Admin session expired. Please sign in again.'
+          );
+        }
+        const errData = (await seedResp.json().catch(() => ({}))) as { error?: string };
+        throw new Error(errData.error || 'Failed to seed catalog on server');
+      }
 
-      if (user) {
-        const batch = writeBatch(db);
-        servicesList.slice(0, 8).forEach((s) => {
-          batch.set(doc(db, 'services', s.serviceId), {
-            serviceId: s.serviceId,
-            titleBn: s.titleBn,
-            titleEn: s.titleEn,
-            category: s.category,
-            summaryBn: s.summaryBn,
-            summaryEn: s.summaryEn,
-            eligibilityBn: s.eligibilityBn || '',
-            eligibilityEn: s.eligibilityEn || '',
-            isOnlineEnabled: s.isOnlineEnabled,
+      if (user && role === 'central_admin') {
+        try {
+          const batch = writeBatch(db);
+          servicesList.forEach((s) => {
+            batch.set(doc(db, 'services', s.serviceId), {
+              serviceId: s.serviceId,
+              titleBn: s.titleBn,
+              titleEn: s.titleEn,
+              category: s.category,
+              summaryBn: s.summaryBn,
+              summaryEn: s.summaryEn,
+              eligibilityBn: s.eligibilityBn || '',
+              eligibilityEn: s.eligibilityEn || '',
+              isOnlineEnabled: s.isOnlineEnabled,
+            });
           });
-        });
-        officesList.slice(0, 6).forEach((o) => {
-          batch.set(doc(db, 'offices', o.officeId), {
-            officeId: o.officeId,
-            nameBn: o.nameBn,
-            nameEn: o.nameEn,
-            level: o.level,
-            division: o.division,
-            district: o.district,
-            demoPhone: o.demoPhone,
-            demoEmail: o.demoEmail,
-            isActive: o.isActive,
+          officesList.forEach((o) => {
+            batch.set(doc(db, 'offices', o.officeId), {
+              officeId: o.officeId,
+              nameBn: o.nameBn,
+              nameEn: o.nameEn,
+              level: o.level,
+              division: o.division,
+              district: o.district,
+              demoPhone: o.demoPhone,
+              demoEmail: o.demoEmail,
+              isActive: o.isActive,
+            });
           });
-        });
-        noticesList.slice(0, 5).forEach((n) => {
-          batch.set(doc(db, 'notices', n.noticeId), {
-            noticeId: n.noticeId,
-            titleBn: n.titleBn,
-            titleEn: n.titleEn,
-            summaryBn: n.summaryBn || '',
-            summaryEn: n.summaryEn || '',
-            category: n.category,
-            priority: n.priority,
-            published: n.published,
-            publishedDate: n.publishedDate,
-            authorUid: user.uid,
+          noticesList.forEach((n) => {
+            batch.set(doc(db, 'notices', n.noticeId), {
+              noticeId: n.noticeId,
+              titleBn: n.titleBn,
+              titleEn: n.titleEn,
+              summaryBn: n.summaryBn || '',
+              summaryEn: n.summaryEn || '',
+              category: n.category,
+              priority: n.priority,
+              published: n.published,
+              publishedDate: n.publishedDate,
+              authorUid: user.uid,
+            });
           });
-        });
-        batch.set(doc(db, 'settings', 'public'), {
-          settingId: 'public',
-          isPublic: true,
-          maintenanceMode: false,
-          defaultLang: 'bn',
-          updatedAt: serverTimestamp(),
-        });
-        await batch.commit();
+          batch.set(doc(db, 'settings', 'public'), {
+            settingId: 'public',
+            isPublic: true,
+            maintenanceMode: false,
+            defaultLang: 'bn',
+            updatedAt: serverTimestamp(),
+          });
+          await batch.commit();
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setSeedDone(true);
@@ -714,10 +844,27 @@ export function AdminDashboard() {
   const handleSaveService = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingService || (!user && !adminSession)) return;
+    const id = editingService.serviceId.trim() || `srv-${Date.now()}`;
+    if (!BLUEPRINT_CONSTRAINTS.idPattern.test(id)) {
+      setErrorMsg(lang === 'bn' ? 'অবৈধ সেবা আইডি।' : 'Invalid service ID.');
+      return;
+    }
+    if (
+      editingService.titleBn.trim().length < 2 ||
+      editingService.titleEn.trim().length < 2 ||
+      editingService.summaryBn.trim().length < 4 ||
+      editingService.summaryEn.trim().length < 4
+    ) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'সেবার শিরোনাম (কমপক্ষে ২ অক্ষর) ও সারসংক্ষেপ (কমপক্ষে ৪ অক্ষর) পূরণ করুন।'
+          : 'Service titles (min 2 chars) and summaries (min 4 chars) are required.'
+      );
+      return;
+    }
     setSaving(true);
     setErrorMsg(null);
     try {
-      const id = editingService.serviceId.trim() || `srv-${Date.now()}`;
       const cleanService: DssService = {
         serviceId: id,
         titleBn: editingService.titleBn.trim().slice(0, 140),
@@ -729,15 +876,19 @@ export function AdminDashboard() {
         eligibilityEn: editingService.eligibilityEn.trim().slice(0, 400),
         isOnlineEnabled: editingService.isOnlineEnabled,
       };
-      const nextServices = [
-        ...servicesList.filter((s) => s.serviceId !== id),
-        cleanService,
-      ];
+      const exists = servicesList.some((s) => s.serviceId === id);
+      const nextServices = exists
+        ? servicesList.map((s) => (s.serviceId === id ? cleanService : s))
+        : [...servicesList, cleanService];
       await syncServerCatalog({ services: nextServices });
       setServicesListState(nextServices);
 
       if (user && role === 'central_admin') {
-        await setDoc(doc(db, 'services', id), cleanService);
+        try {
+          await setDoc(doc(db, 'services', id), cleanService);
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setEditingService(null);
@@ -757,7 +908,11 @@ export function AdminDashboard() {
       await syncServerCatalog({ services: nextServices });
       setServicesListState(nextServices);
       if (user && role === 'central_admin') {
-        await deleteDoc(doc(db, 'services', serviceId));
+        try {
+          await deleteDoc(doc(db, 'services', serviceId));
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setSaveSuccess(lang === 'bn' ? 'সেবা মুছে ফেলা হয়েছে।' : 'Service removed.');
@@ -769,23 +924,29 @@ export function AdminDashboard() {
   const handleSaveOffice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingOffice || (!user && !adminSession)) return;
+    const id = editingOffice.officeId.trim() || `off-${Date.now()}`;
+    if (!BLUEPRINT_CONSTRAINTS.idPattern.test(id)) {
+      setErrorMsg(lang === 'bn' ? 'অবৈধ কার্যালয় আইডি।' : 'Invalid office ID.');
+      return;
+    }
     if (
       editingOffice.nameBn.trim().length < 2 ||
       editingOffice.nameEn.trim().length < 2 ||
+      editingOffice.division.trim().length < 2 ||
+      editingOffice.district.trim().length < 2 ||
       editingOffice.demoPhone.trim().length < 5 ||
       editingOffice.demoEmail.trim().length < 5
     ) {
       setErrorMsg(
         lang === 'bn'
-          ? 'কার্যালয়ের নাম (নূন্যতম ২ অক্ষর), ফোন এবং ইমেইল (নূন্যতম ৫ অক্ষর) পূরণ করুন।'
-          : 'Please provide office names (min 2 chars), phone, and email (min 5 chars).'
+          ? 'কার্যালয়ের নাম, বিভাগ ও জেলা (নূন্যতম ২ অক্ষর), ফোন এবং ইমেইল (নূন্যতম ৫ অক্ষর) পূরণ করুন।'
+          : 'Please provide office names, division & district (min 2 chars), phone, and email (min 5 chars).'
       );
       return;
     }
     setSaving(true);
     setErrorMsg(null);
     try {
-      const id = editingOffice.officeId.trim() || `off-${Date.now()}`;
       const cleanOffice: DssOffice = {
         officeId: id,
         nameBn: editingOffice.nameBn.trim().slice(0, 140),
@@ -797,15 +958,19 @@ export function AdminDashboard() {
         demoEmail: editingOffice.demoEmail.trim().slice(0, 120),
         isActive: editingOffice.isActive,
       };
-      const nextOffices = [
-        ...officesList.filter((o) => o.officeId !== id),
-        cleanOffice,
-      ];
+      const exists = officesList.some((o) => o.officeId === id);
+      const nextOffices = exists
+        ? officesList.map((o) => (o.officeId === id ? cleanOffice : o))
+        : [...officesList, cleanOffice];
       await syncServerCatalog({ offices: nextOffices });
       setOfficesListState(nextOffices);
 
       if (user && role === 'central_admin') {
-        await setDoc(doc(db, 'offices', id), cleanOffice);
+        try {
+          await setDoc(doc(db, 'offices', id), cleanOffice);
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setEditingOffice(null);
@@ -825,7 +990,11 @@ export function AdminDashboard() {
       await syncServerCatalog({ offices: nextOffices });
       setOfficesListState(nextOffices);
       if (user && role === 'central_admin') {
-        await deleteDoc(doc(db, 'offices', officeId));
+        try {
+          await deleteDoc(doc(db, 'offices', officeId));
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setSaveSuccess(lang === 'bn' ? 'কার্যালয় মুছে ফেলা হয়েছে।' : 'Office deleted.');
@@ -837,21 +1006,32 @@ export function AdminDashboard() {
   const handleSaveNotice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!editingNotice || (!user && !adminSession)) return;
+    const id = editingNotice.noticeId.trim() || `not-${Date.now()}`;
+    if (!BLUEPRINT_CONSTRAINTS.idPattern.test(id)) {
+      setErrorMsg(lang === 'bn' ? 'অবৈধ নোটিশ আইডি।' : 'Invalid notice ID.');
+      return;
+    }
     if (
       editingNotice.titleBn.trim().length < 3 ||
-      editingNotice.titleEn.trim().length < 3
+      editingNotice.titleEn.trim().length < 3 ||
+      editingNotice.publishedDate.trim().length < 8
     ) {
       setErrorMsg(
         lang === 'bn'
-          ? 'নোটিশের বাংলা ও ইংরেজি শিরোনাম কমপক্ষে ৩ অক্ষরের হতে হবে।'
-          : 'Notice Bengali & English titles must be at least 3 characters.'
+          ? 'নোটিশের বাংলা ও ইংরেজি শিরোনাম (কমপক্ষে ৩ অক্ষর) এবং প্রকাশের তারিখ (কমপক্ষে ৮ অক্ষর) লিখুন।'
+          : 'Notice Bengali & English titles (min 3 chars) and published date (min 8 chars) are required.'
       );
       return;
     }
     setSaving(true);
     setErrorMsg(null);
     try {
-      const id = editingNotice.noticeId.trim() || `not-${Date.now()}`;
+      const safeAuthor =
+        user?.uid ||
+        (adminSession?.username &&
+        BLUEPRINT_CONSTRAINTS.idPattern.test(adminSession.username)
+          ? adminSession.username
+          : 'admin');
       const cleanNotice: PublicNotice = {
         noticeId: id,
         titleBn: editingNotice.titleBn.trim().slice(0, 180),
@@ -862,17 +1042,21 @@ export function AdminDashboard() {
         priority: editingNotice.priority,
         published: editingNotice.published,
         publishedDate: editingNotice.publishedDate.trim().slice(0, 32),
-        authorUid: user?.uid || adminSession?.username || 'admin',
+        authorUid: safeAuthor,
       };
-      const nextNotices = [
-        ...noticesList.filter((n) => n.noticeId !== id),
-        cleanNotice,
-      ];
+      const exists = noticesList.some((n) => n.noticeId === id);
+      const nextNotices = exists
+        ? noticesList.map((n) => (n.noticeId === id ? cleanNotice : n))
+        : [...noticesList, cleanNotice];
       await syncServerCatalog({ notices: nextNotices });
       setNoticesListState(nextNotices);
 
       if (user && role === 'central_admin') {
-        await setDoc(doc(db, 'notices', id), cleanNotice);
+        try {
+          await setDoc(doc(db, 'notices', id), cleanNotice);
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setEditingNotice(null);
@@ -892,7 +1076,11 @@ export function AdminDashboard() {
       await syncServerCatalog({ notices: nextNotices });
       setNoticesListState(nextNotices);
       if (user && role === 'central_admin') {
-        await deleteDoc(doc(db, 'notices', noticeId));
+        try {
+          await deleteDoc(doc(db, 'notices', noticeId));
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
+        }
       }
       await refreshPublicCatalog();
       setSaveSuccess(lang === 'bn' ? 'নোটিশ মুছে ফেলা হয়েছে।' : 'Notice deleted.');
@@ -909,6 +1097,7 @@ export function AdminDashboard() {
     setSaveSuccess(null);
     setSaving(true);
     const nextRemarks = (appRemarksDraft[applicationId] || '').trim().slice(0, 300);
+    const existingApp = applications.find((a) => a.applicationId === applicationId);
     try {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(
@@ -916,33 +1105,63 @@ export function AdminDashboard() {
         {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json', ...headers },
-          body: JSON.stringify({ status, remarks: nextRemarks }),
+          body: JSON.stringify({
+            status,
+            remarks: nextRemarks,
+            ...(existingApp ? { fallbackRecord: existingApp } : {}),
+          }),
         }
-      );
-      if (!resp.ok && resp.status !== 404) {
+      ).catch(() => null);
+
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+        return;
+      }
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const d = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(d.error || 'Failed to update application');
       }
 
+      const expressOk = Boolean(resp?.ok);
+      let fsUpdated = false;
+
       if (user && role === 'central_admin') {
-        const appRef = doc(db, 'applications', applicationId);
-        const snap = await getDoc(appRef).catch(() => null);
-        if (snap?.exists()) {
-          await updateDoc(appRef, {
-            status,
-            remarks: nextRemarks,
-            updatedAt: serverTimestamp(),
-          });
+        try {
+          const appRef = doc(db, 'applications', applicationId);
+          const snap = await getDoc(appRef);
+          if (snap.exists()) {
+            await updateDoc(appRef, {
+              status,
+              remarks: nextRemarks,
+              updatedAt: serverTimestamp(),
+            });
+            fsUpdated = true;
+          }
+          const logId = `log-app-${Date.now()}`;
+          await setDoc(doc(db, 'auditLogs', logId), {
+            logId,
+            actorUid: user.uid,
+            action: `APPLICATION_${status.toUpperCase()}`,
+            targetCollection: 'applications',
+            targetId: applicationId,
+            createdAt: serverTimestamp(),
+          }).catch(() => undefined);
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
         }
-        const logId = `log-app-${Date.now()}`;
-        await setDoc(doc(db, 'auditLogs', logId), {
-          logId,
-          actorUid: user.uid,
-          action: `APPLICATION_${status.toUpperCase()}`,
-          targetCollection: 'applications',
-          targetId: applicationId,
-          createdAt: serverTimestamp(),
-        }).catch(() => undefined);
+      }
+
+      if (!expressOk && !fsUpdated) {
+        throw new Error(
+          lang === 'bn'
+            ? 'আবেদনটি সার্ভারে বা ডেটাবেসে সংরক্ষণ করা যায়নি।'
+            : 'Application could not be updated on server or database.'
+        );
       }
 
       setApplications((prev) =>
@@ -968,24 +1187,54 @@ export function AdminDashboard() {
   ) => {
     setErrorMsg(null);
     setSaving(true);
+    const existingCmp = complaints.find((c) => c.complaintId === complaintId);
     try {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(`/api/complaints/${encodeURIComponent(complaintId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({ status }),
-      });
-      if (!resp.ok && resp.status !== 404) {
+        body: JSON.stringify({
+          status,
+          ...(existingCmp ? { fallbackRecord: existingCmp } : {}),
+        }),
+      }).catch(() => null);
+
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+        return;
+      }
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const d = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(d.error || 'Failed to update complaint');
       }
 
+      const expressOk = Boolean(resp?.ok);
+      let fsUpdated = false;
+
       if (user && role === 'central_admin') {
-        const cmpRef = doc(db, 'complaints', complaintId);
-        const snap = await getDoc(cmpRef).catch(() => null);
-        if (snap?.exists()) {
-          await updateDoc(cmpRef, { status, updatedAt: serverTimestamp() });
+        try {
+          const cmpRef = doc(db, 'complaints', complaintId);
+          const snap = await getDoc(cmpRef);
+          if (snap.exists()) {
+            await updateDoc(cmpRef, { status, updatedAt: serverTimestamp() });
+            fsUpdated = true;
+          }
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
         }
+      }
+
+      if (!expressOk && !fsUpdated) {
+        throw new Error(
+          lang === 'bn'
+            ? 'অভিযোগের অবস্থা সংরক্ষণ করা যায়নি।'
+            : 'Complaint status could not be persisted.'
+        );
       }
 
       setComplaints((prev) =>
@@ -1005,24 +1254,54 @@ export function AdminDashboard() {
   ) => {
     setErrorMsg(null);
     setSaving(true);
+    const existingDoc = documents.find((d) => d.documentId === documentId);
     try {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(`/api/documents/${encodeURIComponent(documentId)}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json', ...headers },
-        body: JSON.stringify({ verifiedStatus }),
-      });
-      if (!resp.ok && resp.status !== 404) {
+        body: JSON.stringify({
+          verifiedStatus,
+          ...(existingDoc ? { fallbackRecord: existingDoc } : {}),
+        }),
+      }).catch(() => null);
+
+      if (resp?.status === 401 && adminSession) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+        return;
+      }
+
+      if (resp && !resp.ok && resp.status !== 404) {
         const d = (await resp.json().catch(() => ({}))) as { error?: string };
         throw new Error(d.error || 'Failed to verify document');
       }
 
+      const expressOk = Boolean(resp?.ok);
+      let fsUpdated = false;
+
       if (user && role === 'central_admin') {
-        const docRef = doc(db, 'documents', documentId);
-        const snap = await getDoc(docRef).catch(() => null);
-        if (snap?.exists()) {
-          await updateDoc(docRef, { verifiedStatus });
+        try {
+          const docRef = doc(db, 'documents', documentId);
+          const snap = await getDoc(docRef);
+          if (snap.exists()) {
+            await updateDoc(docRef, { verifiedStatus });
+            fsUpdated = true;
+          }
+        } catch (fsErr) {
+          if (!isFirestoreOfflineError(fsErr)) throw fsErr;
         }
+      }
+
+      if (!expressOk && !fsUpdated) {
+        throw new Error(
+          lang === 'bn'
+            ? 'নথির তথ্য সংরক্ষণ করা যায়নি।'
+            : 'Document status could not be persisted.'
+        );
       }
 
       setDocuments((prev) =>
@@ -1046,6 +1325,14 @@ export function AdminDashboard() {
         method: 'DELETE',
         headers,
       });
+      if (resp.status === 401 && adminSession) {
+        invalidateAdminSession(
+          lang === 'bn'
+            ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+            : 'Admin session expired. Please sign in again.'
+        );
+        return;
+      }
       if (!resp.ok) {
         throw new Error('Failed to remove contact message');
       }
@@ -1060,7 +1347,27 @@ export function AdminDashboard() {
     e.preventDefault();
     if (!user || role !== 'central_admin') return;
     const targetUid = roleUidInput.trim();
-    if (!targetUid) return;
+    if (!targetUid || !BLUEPRINT_CONSTRAINTS.idPattern.test(targetUid)) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'সঠিক ব্যবহারকারী UID (শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা, - বা _) দিন।'
+          : 'Please enter a valid User UID (alphanumeric, -, or _).'
+      );
+      return;
+    }
+
+    const cleanOfficeId = roleOfficeInput.trim();
+    if (
+      roleSelectInput === 'office_staff' &&
+      (!cleanOfficeId || !BLUEPRINT_CONSTRAINTS.idPattern.test(cleanOfficeId))
+    ) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'অফিস কর্মকর্তার জন্য সঠিক কার্যালয় নির্বাচন করুন।'
+          : 'Please select a valid office for office staff.'
+      );
+      return;
+    }
 
     setErrorMsg(null);
     setSaving(true);
@@ -1071,8 +1378,8 @@ export function AdminDashboard() {
         assignedBy: user.uid,
         updatedAt: serverTimestamp(),
       };
-      if (roleSelectInput === 'office_staff' && roleOfficeInput) {
-        payload.officeId = roleOfficeInput;
+      if (roleSelectInput === 'office_staff' && cleanOfficeId) {
+        payload.officeId = cleanOfficeId;
       }
       await setDoc(doc(db, 'roles', targetUid), payload);
       setRolesMap((prev) => ({
@@ -1080,7 +1387,7 @@ export function AdminDashboard() {
         [targetUid]: {
           uid: targetUid,
           role: roleSelectInput,
-          officeId: roleSelectInput === 'office_staff' ? roleOfficeInput : undefined,
+          officeId: roleSelectInput === 'office_staff' ? cleanOfficeId : undefined,
           assignedBy: user.uid,
         },
       }));
@@ -1155,7 +1462,10 @@ export function AdminDashboard() {
       return (
         a.trackingCode.toLowerCase().includes(q) ||
         a.applicantName.toLowerCase().includes(q) ||
-        a.district.toLowerCase().includes(q)
+        a.district.toLowerCase().includes(q) ||
+        a.serviceId.toLowerCase().includes(q) ||
+        (a.formDetails?.mobileNumber || '').toLowerCase().includes(q) ||
+        (a.formDetails?.nidOrBirthReg || '').toLowerCase().includes(q)
       );
     });
   }, [applications, appStatusFilter, appSearch]);
@@ -1200,7 +1510,10 @@ export function AdminDashboard() {
               <div className="flex flex-wrap items-center gap-2.5">
                 <button
                   type="button"
-                  onClick={() => setDraft(DEFAULT_SITE_CONTENT)}
+                  onClick={() => {
+                    isCmsDirtyRef.current = true;
+                    setDraft(DEFAULT_SITE_CONTENT);
+                  }}
                   className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg border border-emerald-900/15 text-xs font-semibold text-[#263B30] hover:bg-[#EAF5EE]"
                 >
                   <RotateCcw className="w-3.5 h-3.5" />
@@ -1294,12 +1607,13 @@ export function AdminDashboard() {
                       required
                       maxLength={40}
                       value={draft.contact.phone}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, phone: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm font-mono focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1313,12 +1627,13 @@ export function AdminDashboard() {
                       required
                       maxLength={150}
                       value={draft.contact.email}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, email: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm font-mono focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1332,12 +1647,13 @@ export function AdminDashboard() {
                       required
                       maxLength={240}
                       value={draft.contact.addressBn}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, addressBn: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1351,12 +1667,13 @@ export function AdminDashboard() {
                       required
                       maxLength={240}
                       value={draft.contact.addressEn}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, addressEn: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1369,12 +1686,13 @@ export function AdminDashboard() {
                       type="text"
                       maxLength={140}
                       value={draft.contact.officeHoursBn}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, officeHoursBn: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1387,12 +1705,13 @@ export function AdminDashboard() {
                       type="text"
                       maxLength={140}
                       value={draft.contact.officeHoursEn}
-                      onChange={(e) =>
+                      onChange={(e) => {
+                        isCmsDirtyRef.current = true;
                         setDraft((p) => ({
                           ...p,
                           contact: { ...p.contact, officeHoursEn: e.target.value },
-                        }))
-                      }
+                        }));
+                      }}
                       className="w-full px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                     />
                   </div>
@@ -1895,7 +2214,7 @@ export function AdminDashboard() {
                 { labelBn: 'নাগরিক সেবা', labelEn: 'Services', val: servicesList.length },
                 { labelBn: 'সক্রিয় কার্যালয়', labelEn: 'Offices', val: officesList.length },
                 { labelBn: 'নোটিশ', labelEn: 'Notices', val: noticesList.length },
-                { labelBn: 'বিভাগীয় ডেটাসেট', labelEn: 'Division Datasets', val: DEMO_STATISTICS.length },
+                { labelBn: 'বিভাগীয় ডেটাসেট', labelEn: 'Division Datasets', val: statisticsList.length },
                 { labelBn: 'মোট প্রাপ্ত আবেদন', labelEn: 'Submitted Applications', val: applications.length },
                 { labelBn: 'অপেক্ষমাণ আবেদন', labelEn: 'Pending Review', val: applications.filter((a) => a.status === 'submitted' || a.status === 'under_review').length },
                 { labelBn: 'খোলা অভিযোগ', labelEn: 'Open Complaints', val: complaints.filter((c) => c.status !== 'resolved').length },
@@ -1955,6 +2274,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={2}
                     placeholder="Title (বাংলা)"
                     value={editingService.titleBn}
                     onChange={(e) =>
@@ -1965,6 +2285,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={2}
                     placeholder="Title (English)"
                     value={editingService.titleEn}
                     onChange={(e) =>
@@ -2142,6 +2463,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={2}
                     placeholder="Office Name (বাংলা)"
                     value={editingOffice.nameBn}
                     onChange={(e) =>
@@ -2152,6 +2474,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={2}
                     placeholder="Office Name (English)"
                     value={editingOffice.nameEn}
                     onChange={(e) =>
@@ -2162,6 +2485,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={5}
                     placeholder="Phone Number"
                     value={editingOffice.demoPhone}
                     onChange={(e) =>
@@ -2172,6 +2496,7 @@ export function AdminDashboard() {
                   <input
                     type="email"
                     required
+                    minLength={5}
                     placeholder="Email Address"
                     value={editingOffice.demoEmail}
                     onChange={(e) =>
@@ -2182,6 +2507,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={2}
                     placeholder="Division"
                     value={editingOffice.division}
                     onChange={(e) =>
@@ -2328,6 +2654,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={3}
                     placeholder="Title (বাংলা)"
                     value={editingNotice.titleBn}
                     onChange={(e) =>
@@ -2338,6 +2665,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={3}
                     placeholder="Title (English)"
                     value={editingNotice.titleEn}
                     onChange={(e) =>
@@ -2397,6 +2725,7 @@ export function AdminDashboard() {
                   <input
                     type="text"
                     required
+                    minLength={8}
                     value={editingNotice.publishedDate}
                     onChange={(e) =>
                       setEditingNotice({
@@ -2536,20 +2865,30 @@ export function AdminDashboard() {
                   <ShieldCheck className="w-6 h-6 text-[#16834A] shrink-0" />
                 </div>
 
-                {!adminAuthStatus?.setupRequired && Boolean(adminSession) && (
-                  <div className="space-y-1.5">
-                    <label className="block text-xs font-semibold text-[#263B30]">
-                      {lang === 'bn' ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
-                    </label>
-                    <input
-                      type={showCredPasswords ? 'text' : 'password'}
-                      required
-                      autoComplete="current-password"
-                      value={credCurrentPassword}
-                      onChange={(e) => setCredCurrentPassword(e.target.value)}
-                      className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
-                    />
-                  </div>
+                {!adminAuthStatus?.setupRequired &&
+                  Boolean(adminSession) &&
+                  !(user && role === 'central_admin') && (
+                    <div className="space-y-1.5">
+                      <label className="block text-xs font-semibold text-[#263B30]">
+                        {lang === 'bn' ? 'বর্তমান পাসওয়ার্ড' : 'Current Password'}
+                      </label>
+                      <input
+                        type={showCredPasswords ? 'text' : 'password'}
+                        required
+                        autoComplete="current-password"
+                        value={credCurrentPassword}
+                        onChange={(e) => setCredCurrentPassword(e.target.value)}
+                        className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
+                      />
+                    </div>
+                  )}
+
+                {!adminAuthStatus?.setupRequired && user && role === 'central_admin' && (
+                  <p className="text-xs text-[#16834A] bg-[#EAF5EE]/60 border border-emerald-900/10 rounded-lg px-3 py-2">
+                    {lang === 'bn'
+                      ? 'Google অ্যাডমিন অ্যাকাউন্ট দিয়ে যাচাইকৃত থাকায় বর্তমান পাসওয়ার্ড ছাড়াই সরাসরি নতুন ইউজারনেম ও পাসওয়ার্ড সেট করতে পারবেন।'
+                      : 'Verified via Google Admin account — you can set a new username and password directly without entering the current password.'}
+                  </p>
                 )}
 
                 <div className="space-y-1.5">
@@ -2564,11 +2903,19 @@ export function AdminDashboard() {
                     minLength={3}
                     maxLength={64}
                     autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
                     placeholder={lang === 'bn' ? 'যেমন: admin' : 'e.g., admin'}
                     value={credNewUsername}
                     onChange={(e) => setCredNewUsername(e.target.value)}
                     className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
                   />
+                  <p className="text-[11px] text-[#263B30]/60">
+                    {lang === 'bn'
+                      ? '৩–৬৪ অক্ষর (ইংরেজি অক্ষর, সংখ্যা, ., _, -, @)'
+                      : '3–64 characters (letters, numbers, ., _, -, @)'}
+                  </p>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

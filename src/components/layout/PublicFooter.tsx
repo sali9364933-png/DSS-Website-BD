@@ -21,6 +21,8 @@ export function PublicFooter() {
                 <img
                   src={brandLogoUrl}
                   alt={t.brand}
+                  loading="lazy"
+                  decoding="async"
                   className="w-9 h-9 object-contain shrink-0"
                 />
               )}
