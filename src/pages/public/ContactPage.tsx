@@ -3,6 +3,7 @@ import { CheckCircle2, Mail, MapPin, Phone, Send } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { ErrorAlert } from '../../components/ui/StateDisplay';
 import { EmergencyHelplinesSection } from '../../components/ui/EmergencyHelplinesSection';
+import { readApiErrorMessage } from '../../lib/http';
 
 export function ContactPage() {
   const { lang, t, contactInfo, siteContent } = useApp();
@@ -16,22 +17,32 @@ export function ContactPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMsg(null);
-    if (!name.trim() || !email.trim() || message.trim().length < 5) return;
+    const cleanName = name.trim();
+    const cleanEmail = email.trim();
+    const cleanMsg = message.trim();
+    if (cleanName.length < 2 || !cleanEmail.includes('@') || cleanMsg.length < 5) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'অনুগ্রহ করে নাম (কমপক্ষে ২ অক্ষর), সঠিক ইমেইল এবং বার্তা (কমপক্ষে ৫ অক্ষর) পূরণ করুন।'
+          : 'Please enter a valid name (min 2 chars), email address, and message (min 5 chars).'
+      );
+      return;
+    }
 
     setSubmitting(true);
     try {
       const resp = await fetch('/api/contact', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          name: name.trim(),
-          email: email.trim(),
-          message: message.trim(),
+          name: cleanName,
+          email: cleanEmail,
+          message: cleanMsg,
         }),
       });
       if (!resp.ok) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to send message.');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to send message.'));
       }
       setSent(true);
       setName('');

@@ -20,6 +20,7 @@ import {
 } from '../../types/dss';
 import { DEFAULT_SITE_CONTENT } from '../../data/defaultSiteContent';
 import { SafeImage } from '../ui/StateDisplay';
+import { parseApiResult } from '../../lib/http';
 
 type CoreSlotKey =
   | 'brandLogoUrl'
@@ -144,6 +145,7 @@ export function MediaManagerSection({
     const headers = await getAdminAuthHeaders();
     const resp = await fetch('/api/cms/media/upload', {
       method: 'POST',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         ...headers,
@@ -154,12 +156,12 @@ export function MediaManagerSection({
       }),
     });
 
-    const data = (await resp.json().catch(() => ({}))) as {
+    const { data, errorMessage } = await parseApiResult<{
       url?: string;
       error?: string;
-    };
-    if (!resp.ok || !data.url) {
-      throw new Error(data.error || 'Image upload failed');
+    }>(resp, 'Image upload failed');
+    if (!resp.ok || !data?.url) {
+      throw new Error(errorMessage);
     }
     return data.url;
   };
@@ -172,6 +174,7 @@ export function MediaManagerSection({
       const headers = await getAdminAuthHeaders();
       await fetch(`/api/cms/media/${encodeURIComponent(filename)}`, {
         method: 'DELETE',
+        credentials: 'same-origin',
         headers,
       });
     } catch {

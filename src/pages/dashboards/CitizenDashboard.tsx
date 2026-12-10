@@ -42,6 +42,7 @@ import {
   StatusLabel,
 } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+import { parseApiResult, parseJsonResponse, readApiErrorMessage } from '../../lib/http';
 
 function parseUpdatedAtMs(raw: unknown): number {
   if (!raw) return 0;
@@ -149,42 +150,48 @@ export function CitizenDashboard() {
     setErrorMsg(null);
     try {
       const headers = await getUserAuthHeaders();
-      const hasAuthHeaders =
-        Boolean(headers.Authorization) || Boolean(headers['X-Firebase-Id-Token']);
+      const hasAuthSession =
+        Boolean(adminSession && adminSession.expiresAt > Date.now()) ||
+        Boolean(headers.Authorization) ||
+        Boolean(headers['X-Firebase-Id-Token']);
 
       let serverApps: ServiceApplication[] = [];
       let serverComplaints: CitizenComplaint[] = [];
       let serverDocs: CitizenDocumentMeta[] = [];
 
-      if (hasAuthHeaders) {
+      if (hasAuthSession) {
         const [appResp, cmpResp, docResp] = await Promise.all([
-          fetch('/api/applications', { headers }).catch(() => null),
-          fetch('/api/complaints', { headers }).catch(() => null),
-          fetch('/api/documents', { headers }).catch(() => null),
+          fetch('/api/applications', { headers, credentials: 'same-origin' }).catch(() => null),
+          fetch('/api/complaints', { headers, credentials: 'same-origin' }).catch(() => null),
+          fetch('/api/documents', { headers, credentials: 'same-origin' }).catch(() => null),
         ]);
         if (
           adminSession &&
           (appResp?.status === 401 || cmpResp?.status === 401 || docResp?.status === 401)
         ) {
-          invalidateAdminSession('Session expired. Please sign in again.');
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Session expired. Please sign in again.'
+          );
         }
         if (appResp?.ok) {
-          const data = (await appResp.json()) as {
+          const data = await parseJsonResponse<{
             applications?: (ServiceApplication & { updatedAt?: string; createdAt?: string })[];
-          };
-          serverApps = Array.isArray(data.applications) ? data.applications : [];
+          }>(appResp);
+          serverApps = Array.isArray(data?.applications) ? data.applications : [];
         }
         if (cmpResp?.ok) {
-          const data = (await cmpResp.json()) as {
+          const data = await parseJsonResponse<{
             complaints?: (CitizenComplaint & { updatedAt?: string; createdAt?: string })[];
-          };
-          serverComplaints = Array.isArray(data.complaints) ? data.complaints : [];
+          }>(cmpResp);
+          serverComplaints = Array.isArray(data?.complaints) ? data.complaints : [];
         }
         if (docResp?.ok) {
-          const data = (await docResp.json()) as {
+          const data = await parseJsonResponse<{
             documents?: (CitizenDocumentMeta & { updatedAt?: string; createdAt?: string })[];
-          };
-          serverDocs = Array.isArray(data.documents) ? data.documents : [];
+          }>(docResp);
+          serverDocs = Array.isArray(data?.documents) ? data.documents : [];
         }
       }
 
@@ -193,11 +200,12 @@ export function CitizenDashboard() {
         setApplications(serverApps);
         setComplaints(serverComplaints);
         setDocuments(serverDocs);
-        if (
-          serverApps.length > 0 &&
-          (!docAppId || !serverApps.some((a) => a.applicationId === docAppId))
-        ) {
-          setDocAppId(serverApps[0].applicationId);
+        if (serverApps.length > 0) {
+          setDocAppId((prev) =>
+            prev && serverApps.some((a) => a.applicationId === prev)
+              ? prev
+              : serverApps[0].applicationId
+          );
         }
         return;
       }
@@ -323,11 +331,12 @@ export function CitizenDashboard() {
         return rest;
       });
       setApplications(mergedApps);
-      if (
-        mergedApps.length > 0 &&
-        (!docAppId || !mergedApps.some((a) => a.applicationId === docAppId))
-      ) {
-        setDocAppId(mergedApps[0].applicationId);
+      if (mergedApps.length > 0) {
+        setDocAppId((prev) =>
+          prev && mergedApps.some((a) => a.applicationId === prev)
+            ? prev
+            : mergedApps[0].applicationId
+        );
       }
 
       const cmpMap = new Map<string, TimedCmp>();
@@ -368,7 +377,7 @@ export function CitizenDashboard() {
     } finally {
       setLoading(false);
     }
-  }, [user, adminSession, invalidateAdminSession, getUserAuthHeaders, docAppId]);
+  }, [user, adminSession, invalidateAdminSession, getUserAuthHeaders, lang]);
 
   useEffect(() => {
     loadCitizenData();
@@ -485,6 +494,7 @@ export function CitizenDashboard() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch(`/api/applications/${encodeURIComponent(applicationId)}`, {
         method: 'PATCH',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ remarks: cleanRemarks }),
       }).catch(() => null);
@@ -494,8 +504,7 @@ export function CitizenDashboard() {
       }
 
       if (resp && !resp.ok && resp.status !== 404) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to update remarks');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to update remarks'));
       }
 
       let fsUpdated = false;
@@ -562,6 +571,7 @@ export function CitizenDashboard() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch('/api/documents', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           documentId,
@@ -570,15 +580,15 @@ export function CitizenDashboard() {
           fileName: cleanFileName,
         }),
       });
-      const resData = (await resp.json().catch(() => ({}))) as {
+      const { data: resData, errorMessage } = await parseApiResult<{
         error?: string;
         document?: CitizenDocumentMeta;
-      };
+      }>(resp, 'Failed to attach document metadata.');
       if (resp.status === 401 && adminSession) {
         invalidateAdminSession('Session expired. Please sign in again.');
       }
-      if (!resp.ok || !resData.document) {
-        throw new Error(resData.error || 'Failed to attach document metadata.');
+      if (!resp.ok || !resData?.document) {
+        throw new Error(errorMessage);
       }
 
       if (user) {
@@ -646,6 +656,7 @@ export function CitizenDashboard() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch('/api/complaints', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           complaintId,
@@ -654,15 +665,15 @@ export function CitizenDashboard() {
           description: cleanDesc,
         }),
       });
-      const resData = (await resp.json().catch(() => ({}))) as {
+      const { data: resData, errorMessage } = await parseApiResult<{
         error?: string;
         complaint?: CitizenComplaint;
-      };
+      }>(resp, 'Failed to submit complaint.');
       if (resp.status === 401 && adminSession) {
         invalidateAdminSession('Session expired. Please sign in again.');
       }
-      if (!resp.ok || !resData.complaint) {
-        throw new Error(resData.error || 'Failed to submit complaint.');
+      if (!resp.ok || !resData?.complaint) {
+        throw new Error(errorMessage);
       }
 
       if (user) {
@@ -894,7 +905,7 @@ export function CitizenDashboard() {
                 description={
                   lang === 'bn'
                     ? 'আপনি অনলাইন আবেদন ফরম ব্যবহার করে প্রথম আবেদন জমা দিতে পারেন।'
-                    : 'Submit your first demonstration application using the online intake form.'
+                    : 'Submit your first application using the online intake form.'
                 }
                 actionLabel={lang === 'bn' ? 'আবেদন ফরমে যান' : 'Open Application Form'}
                 onAction={() => navigate('/apply')}
@@ -904,11 +915,21 @@ export function CitizenDashboard() {
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-emerald-900/10 text-[#263B30]/65 text-xs">
-                      <th className="py-3 pr-4 font-semibold">Tracking Code</th>
-                      <th className="py-3 pr-4 font-semibold">Service & Office</th>
-                      <th className="py-3 pr-4 font-semibold">Date</th>
-                      <th className="py-3 pr-4 font-semibold">Remarks</th>
-                      <th className="py-3 font-semibold text-right">Status</th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'ট্র্যাকিং কোড' : 'Tracking Code'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'সেবা ও কার্যালয়' : 'Service & Office'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'তারিখ' : 'Date'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'মন্তব্য' : 'Remarks'}
+                      </th>
+                      <th className="py-3 font-semibold text-right">
+                        {lang === 'bn' ? 'অবস্থা' : 'Status'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-900/10">
@@ -1105,11 +1126,21 @@ export function CitizenDashboard() {
                       onChange={(e) => setDocType(e.target.value as CitizenDocumentMeta['docType'])}
                       className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs bg-white"
                     >
-                      <option value="nid_copy">NID Copy</option>
-                      <option value="birth_cert">Birth Certificate</option>
-                      <option value="income_cert">Income Certificate</option>
-                      <option value="medical_cert">Medical Certificate</option>
-                      <option value="photo">Applicant Photo</option>
+                      <option value="nid_copy">
+                        {lang === 'bn' ? 'এনআইডি কপি' : 'NID Copy'}
+                      </option>
+                      <option value="birth_cert">
+                        {lang === 'bn' ? 'জন্ম নিবন্ধন সনদ' : 'Birth Certificate'}
+                      </option>
+                      <option value="income_cert">
+                        {lang === 'bn' ? 'আয়ের সনদ' : 'Income Certificate'}
+                      </option>
+                      <option value="medical_cert">
+                        {lang === 'bn' ? 'চিকিৎসা সনদ' : 'Medical Certificate'}
+                      </option>
+                      <option value="photo">
+                        {lang === 'bn' ? 'আবেদনকারীর ছবি' : 'Applicant Photo'}
+                      </option>
                     </select>
                   </div>
                   <div className="space-y-1">
@@ -1159,29 +1190,59 @@ export function CitizenDashboard() {
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                        <th className="py-2.5 pr-4 font-semibold">File Name</th>
-                        <th className="py-2.5 pr-4 font-semibold">Type</th>
-                        <th className="py-2.5 pr-4 font-semibold">Date</th>
-                        <th className="py-2.5 font-semibold text-right">Verification</th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'ফাইলের নাম' : 'File Name'}
+                        </th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'নথির ধরন' : 'Type'}
+                        </th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'তারিখ' : 'Date'}
+                        </th>
+                        <th className="py-2.5 font-semibold text-right">
+                          {lang === 'bn' ? 'যাচাই অবস্থা' : 'Verification'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-emerald-900/10">
-                      {documents.map((docItem) => (
-                        <tr key={docItem.documentId}>
-                          <td className="py-3 pr-4 font-medium text-[#263B30]">
-                            {docItem.fileName}
-                          </td>
-                          <td className="py-3 pr-4 font-mono text-xs text-[#263B30]/75">
-                            {docItem.docType}
-                          </td>
-                          <td className="py-3 pr-4 font-mono text-xs text-[#263B30]/70 tabular-nums">
-                            {docItem.uploadedDateLabel}
-                          </td>
-                          <td className="py-3 text-right">
-                            <StatusLabel status={docItem.verifiedStatus} lang={lang} />
-                          </td>
-                        </tr>
-                      ))}
+                      {documents.map((docItem) => {
+                        const docTypeLabel =
+                          docItem.docType === 'nid_copy'
+                            ? lang === 'bn'
+                              ? 'এনআইডি কপি'
+                              : 'NID Copy'
+                            : docItem.docType === 'birth_cert'
+                              ? lang === 'bn'
+                                ? 'জন্ম নিবন্ধন'
+                                : 'Birth Certificate'
+                              : docItem.docType === 'income_cert'
+                                ? lang === 'bn'
+                                  ? 'আয়ের সনদ'
+                                  : 'Income Certificate'
+                                : docItem.docType === 'medical_cert'
+                                  ? lang === 'bn'
+                                    ? 'চিকিৎসা সনদ'
+                                    : 'Medical Certificate'
+                                  : lang === 'bn'
+                                    ? 'ছবি'
+                                    : 'Applicant Photo';
+                        return (
+                          <tr key={docItem.documentId}>
+                            <td className="py-3 pr-4 font-medium text-[#263B30]">
+                              {docItem.fileName}
+                            </td>
+                            <td className="py-3 pr-4 text-xs text-[#263B30]/75">
+                              {docTypeLabel}
+                            </td>
+                            <td className="py-3 pr-4 font-mono text-xs text-[#263B30]/70 tabular-nums">
+                              {docItem.uploadedDateLabel}
+                            </td>
+                            <td className="py-3 text-right">
+                              <StatusLabel status={docItem.verifiedStatus} lang={lang} />
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

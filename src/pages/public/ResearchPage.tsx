@@ -42,7 +42,7 @@ export function ResearchPage() {
       <div className="grid grid-cols-1 sm:grid-cols-3 gap-5">
         <div className="bg-[#EAF5EE] border border-emerald-900/10 rounded-xl p-6">
           <div className="text-xs font-semibold text-[#16834A] mb-1">
-            {lang === 'bn' ? 'মোট আবেদন' : 'Total Demo Applications'}
+            {lang === 'bn' ? 'মোট আবেদন' : 'Total Applications'}
           </div>
           <div className="text-3xl font-bold text-[#263B30] tabular-nums">
             {totalApps.toLocaleString()}
@@ -50,7 +50,7 @@ export function ResearchPage() {
         </div>
         <div className="bg-[#EAF5EE] border border-emerald-900/10 rounded-xl p-6">
           <div className="text-xs font-semibold text-[#16834A] mb-1">
-            {lang === 'bn' ? 'সক্রিয় উপকারভোগী' : 'Active Demo Beneficiaries'}
+            {lang === 'bn' ? 'সক্রিয় উপকারভোগী' : 'Active Beneficiaries'}
           </div>
           <div className="text-3xl font-bold text-[#263B30] tabular-nums">
             {totalBen.toLocaleString()}
@@ -58,7 +58,7 @@ export function ResearchPage() {
         </div>
         <div className="bg-white border border-emerald-900/10 rounded-xl p-6">
           <div className="text-xs font-semibold text-[#263B30]/70 mb-1">
-            {lang === 'bn' ? 'গড় অনুমোদন হার' : 'Sample Coverage Ratio'}
+            {lang === 'bn' ? 'গড় অনুমোদন হার' : 'Coverage Ratio'}
           </div>
           <div className="text-3xl font-bold text-[#16834A] tabular-nums">
             {meanCoverage}%
@@ -69,7 +69,7 @@ export function ResearchPage() {
       {/* Division Table + Progress Bars */}
       <div className="bg-white border border-emerald-900/10 rounded-2xl p-8 space-y-5">
         <h2 className="text-lg font-bold text-[#263B30]">
-          {lang === 'bn' ? 'বিভাগ ভিত্তিক প্রদর্শনী পরিসংখ্যান' : 'Division-Wise Demonstration Breakdown'}
+          {lang === 'bn' ? 'বিভাগ ভিত্তিক পরিসংখ্যান' : 'Division-Wise Breakdown'}
         </h2>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-sm">

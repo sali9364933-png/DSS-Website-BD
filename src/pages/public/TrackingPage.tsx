@@ -7,6 +7,7 @@ import { db } from '../../lib/firebase';
 import { ServiceApplication } from '../../types/dss';
 import { EmptyState, LoadingSkeletonRows, StatusLabel } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+import { parseJsonResponse } from '../../lib/http';
 
 function formatDocDate(raw: unknown): string {
   if (
@@ -39,12 +40,12 @@ export function TrackingPage() {
       const headers = await getUserAuthHeaders();
       const apiResp = await fetch(
         `/api/applications/track/${encodeURIComponent(clean)}`,
-        { headers }
+        { headers, credentials: 'same-origin' }
       ).catch(() => null);
 
       if (apiResp?.ok) {
-        const data = (await apiResp.json()) as { application?: ServiceApplication };
-        if (data.application) {
+        const data = await parseJsonResponse<{ application?: ServiceApplication }>(apiResp);
+        if (data?.application) {
           setResult(data.application);
           setLoading(false);
           return;
@@ -80,16 +81,22 @@ export function TrackingPage() {
         }
       }
 
-      const demoMatch = DEMO_TRACKING_RECORDS.find(
-        (item) => item.trackingCode.toUpperCase() === clean
+      const normalizedClean = clean.startsWith('DSS-DEMO-')
+        ? clean.replace('DSS-DEMO-', 'DSS-2026-')
+        : clean;
+      const fallbackMatch = DEMO_TRACKING_RECORDS.find(
+        (item) => item.trackingCode.toUpperCase() === normalizedClean
       );
-      setResult(demoMatch || null);
+      setResult(fallbackMatch || null);
     } catch (err) {
       console.error('Tracking lookup error:', err);
-      const demoMatch = DEMO_TRACKING_RECORDS.find(
-        (item) => item.trackingCode.toUpperCase() === clean
+      const normalizedClean = clean.startsWith('DSS-DEMO-')
+        ? clean.replace('DSS-DEMO-', 'DSS-2026-')
+        : clean;
+      const fallbackMatch = DEMO_TRACKING_RECORDS.find(
+        (item) => item.trackingCode.toUpperCase() === normalizedClean
       );
-      setResult(demoMatch || null);
+      setResult(fallbackMatch || null);
     } finally {
       setLoading(false);
     }
@@ -136,7 +143,7 @@ export function TrackingPage() {
 
         <div className="flex flex-wrap items-center gap-2 pt-1">
           <span className="text-xs text-[#263B30]/65">
-            {lang === 'bn' ? 'কোড পরীক্ষা করুন:' : 'Try demo tracking codes:'}
+            {lang === 'bn' ? 'কোড পরীক্ষা করুন:' : 'Try tracking codes:'}
           </span>
           {DEMO_TRACKING_RECORDS.map((rec) => (
             <button
@@ -159,7 +166,7 @@ export function TrackingPage() {
           description={
             lang === 'bn'
               ? 'দয়া করে সঠিক ট্র্যাকিং কোড দিন অথবা উপরের কোডগুলোর একটিতে ক্লিক করুন।'
-              : 'Please double-check your tracking code or click one of the demonstration codes above.'
+              : 'Please double-check your tracking code or click one of the tracking codes above.'
           }
         />
       )}

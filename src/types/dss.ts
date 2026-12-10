@@ -19,6 +19,7 @@ export const BLUEPRINT_CONSTRAINTS = {
 export interface UserAccount {
   uid: string;
   displayName: string;
+  email?: string;
   preferredLang: Language;
   division?: string;
   district?: string;

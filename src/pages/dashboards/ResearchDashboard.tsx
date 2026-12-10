@@ -20,6 +20,7 @@ import { db, isFirestoreOfflineError } from '../../lib/firebase';
 import { ServiceApplication, StatisticsSummary } from '../../types/dss';
 import { DashboardLayout, DashboardNavItem } from '../../components/layout/DashboardLayout';
 import { ErrorAlert } from '../../components/ui/StateDisplay';
+import { parseJsonResponse, readApiErrorMessage } from '../../lib/http';
 
 export function ResearchDashboard() {
   const {
@@ -60,13 +61,20 @@ export function ResearchDashboard() {
 
       if (isResearcher) {
         const headers = await getUserAuthHeaders();
-        const resp = await fetch('/api/applications', { headers }).catch(() => null);
+        const resp = await fetch('/api/applications', {
+          headers,
+          credentials: 'same-origin',
+        }).catch(() => null);
         if (resp?.status === 401 && adminSession) {
-          invalidateAdminSession('Session expired. Please sign in again.');
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Session expired. Please sign in again.'
+          );
         }
         if (resp?.ok) {
-          const data = (await resp.json()) as { applications?: ServiceApplication[] };
-          if (Array.isArray(data.applications)) {
+          const data = await parseJsonResponse<{ applications?: ServiceApplication[] }>(resp);
+          if (Array.isArray(data?.applications)) {
             setLiveApps(data.applications);
           }
         }
@@ -130,6 +138,14 @@ export function ResearchDashboard() {
 
     const totalApplications = Math.max(0, Math.round(Number(editAppsVal) || 0));
     const activeBeneficiaries = Math.max(0, Math.round(Number(editBenVal) || 0));
+    if (activeBeneficiaries > totalApplications) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'সক্রিয় উপকারভোগীর সংখ্যা মোট আবেদনের চেয়ে বেশি হতে পারে না।'
+          : 'Active beneficiaries cannot exceed total applications.'
+      );
+      return;
+    }
     const pct = totalApplications > 0 ? Math.round((activeBeneficiaries / totalApplications) * 100) : 0;
 
     const nextList: StatisticsSummary[] = statisticsList.map((s) =>
@@ -148,6 +164,7 @@ export function ResearchDashboard() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch('/api/cms/statistics', {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({ statistics: nextList }),
       }).catch(() => null);
@@ -156,8 +173,9 @@ export function ResearchDashboard() {
         invalidateAdminSession('Session expired. Please sign in again.');
       }
       if (resp && !resp.ok && !user) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to persist statistics on server.');
+        throw new Error(
+          await readApiErrorMessage(resp, 'Failed to persist statistics on server.')
+        );
       }
 
       let fsSaved = false;
@@ -231,7 +249,7 @@ export function ResearchDashboard() {
           .join(',')
       ),
     ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${rows.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -277,8 +295,8 @@ export function ResearchDashboard() {
             </h1>
             <p className="text-xs text-[#263B30]/70">
               {lang === 'bn'
-                ? 'প্রস্তাবিত গবেষণা ও বিশ্লেষণ ড্যাশবোর্ড (প্রদর্শনী ও লাইভ পরিসংখ্যান)'
-                : 'Proposed research & analytics workspace (demonstration & live portal metrics)'}
+                ? 'গবেষণা ও বিশ্লেষণ ড্যাশবোর্ড (জাতীয় ও লাইভ পরিসংখ্যান)'
+                : 'Research & analytics workspace (regional & live portal metrics)'}
             </p>
           </div>
           <button
@@ -298,12 +316,12 @@ export function ResearchDashboard() {
               {[
                 {
                   labelBn: 'মোট জাতীয় আবেদন',
-                  labelEn: 'National Demo Applications',
+                  labelEn: 'National Applications',
                   val: totals.apps.toLocaleString(),
                 },
                 {
                   labelBn: 'সক্রিয় উপকারভোগী',
-                  labelEn: 'Active Demo Beneficiaries',
+                  labelEn: 'Active Beneficiaries',
                   val: totals.bens.toLocaleString(),
                 },
                 {
@@ -491,11 +509,21 @@ export function ResearchDashboard() {
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                    <th className="py-3 pr-4 font-semibold">District</th>
-                    <th className="py-3 pr-4 font-semibold">Division</th>
-                    <th className="py-3 pr-4 font-semibold text-right">Active Offices</th>
-                    <th className="py-3 pr-4 font-semibold text-right">Live Submissions</th>
-                    <th className="py-3 font-semibold text-right">Approved</th>
+                    <th className="py-3 pr-4 font-semibold">
+                      {lang === 'bn' ? 'জেলা' : 'District'}
+                    </th>
+                    <th className="py-3 pr-4 font-semibold">
+                      {lang === 'bn' ? 'বিভাগ' : 'Division'}
+                    </th>
+                    <th className="py-3 pr-4 font-semibold text-right">
+                      {lang === 'bn' ? 'সক্রিয় কার্যালয়' : 'Active Offices'}
+                    </th>
+                    <th className="py-3 pr-4 font-semibold text-right">
+                      {lang === 'bn' ? 'লাইভ আবেদন' : 'Live Submissions'}
+                    </th>
+                    <th className="py-3 font-semibold text-right">
+                      {lang === 'bn' ? 'অনুমোদিত' : 'Approved'}
+                    </th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-emerald-900/10">
@@ -560,10 +588,26 @@ export function ResearchDashboard() {
                 {(['submitted', 'under_review', 'approved', 'rejected'] as const).map((statusKey) => {
                   const count = liveApps.filter((a) => a.status === statusKey).length;
                   const pct = liveApps.length > 0 ? Math.round((count / liveApps.length) * 100) : 0;
+                  const statusLabel =
+                    statusKey === 'submitted'
+                      ? lang === 'bn'
+                        ? 'দাখিলকৃত'
+                        : 'Submitted'
+                      : statusKey === 'under_review'
+                        ? lang === 'bn'
+                          ? 'যাচাই চলমান'
+                          : 'Under Review'
+                        : statusKey === 'approved'
+                          ? lang === 'bn'
+                            ? 'অনুমোদিত'
+                            : 'Approved'
+                          : lang === 'bn'
+                            ? 'প্রত্যাখ্যাত'
+                            : 'Rejected';
                   return (
                     <div key={statusKey} className="space-y-1">
                       <div className="flex justify-between text-xs">
-                        <span className="font-mono uppercase text-[#263B30]">{statusKey}</span>
+                        <span className="font-semibold text-[#263B30]">{statusLabel}</span>
                         <span className="font-mono font-bold text-[#263B30] tabular-nums">
                           {count} ({pct}%)
                         </span>

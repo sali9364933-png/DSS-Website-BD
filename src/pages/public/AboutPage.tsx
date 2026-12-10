@@ -112,10 +112,10 @@ export function AboutPage() {
             <thead>
               <tr className="border-b border-emerald-900/10 text-[#263B30]/70">
                 <th className="py-3 pr-4 font-semibold">
-                  {lang === 'bn' ? 'প্রস্তাবিত সেবা' : 'Proposed Service'}
+                  {lang === 'bn' ? 'নাগরিক সেবা' : 'Citizen Service'}
                 </th>
                 <th className="py-3 pr-4 font-semibold">
-                  {lang === 'bn' ? 'নিষ্পত্তি সময়' : 'Sample Timeline'}
+                  {lang === 'bn' ? 'নিষ্পত্তি সময়' : 'Standard Timeline'}
                 </th>
                 <th className="py-3 font-semibold text-right">
                   {lang === 'bn' ? 'সেবা ফি' : 'Service Fee'}

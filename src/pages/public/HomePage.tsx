@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { Suspense, lazy, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import {
   ArrowRight,
@@ -18,6 +18,7 @@ import {
 import { collection, getDocs, limit, query, where } from 'firebase/firestore';
 import { useApp } from '../../context/AppContext';
 import { db } from '../../lib/firebase';
+import { parseJsonResponse } from '../../lib/http';
 import {
   DEMO_CHARTER_ITEMS,
   DEMO_POLICIES,
@@ -27,11 +28,16 @@ import {
 import { SafeImage, StatusLabel } from '../../components/ui/StateDisplay';
 import { EmergencyHelplinesSection } from '../../components/ui/EmergencyHelplinesSection';
 import { LeadershipSection } from '../../components/ui/LeadershipSection';
-import { BangladeshServiceMap3D } from '../../components/three/BangladeshServiceMap3D';
 import {
   DSS_ONGOING_PROGRAMS_2026,
   DSS_VISION_MISSION,
 } from '../../data/ongoingPrograms2026';
+
+const BangladeshServiceMap3D = lazy(() =>
+  import('../../components/three/BangladeshServiceMap3D').then((m) => ({
+    default: m.BangladeshServiceMap3D,
+  }))
+);
 
 function formatTrackDate(raw: unknown): string {
   if (
@@ -83,12 +89,13 @@ export function HomePage() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch(`/api/applications/track/${encodeURIComponent(code)}`, {
         headers,
+        credentials: 'same-origin',
       }).catch(() => null);
       if (resp?.ok) {
-        const data = (await resp.json()) as {
+        const data = await parseJsonResponse<{
           application?: (typeof DEMO_TRACKING_RECORDS)[number];
-        };
-        if (data.application) {
+        }>(resp);
+        if (data?.application) {
           setQuickTrackResult(data.application);
           return;
         }
@@ -123,8 +130,11 @@ export function HomePage() {
         }
       }
 
+      const normalizedCode = code.startsWith('DSS-DEMO-')
+        ? code.replace('DSS-DEMO-', 'DSS-2026-')
+        : code;
       const match = DEMO_TRACKING_RECORDS.find(
-        (item) => item.trackingCode.toUpperCase() === code
+        (item) => item.trackingCode.toUpperCase() === normalizedCode
       );
       setQuickTrackResult(match || 'not_found');
     } finally {
@@ -167,7 +177,20 @@ export function HomePage() {
             </div>
 
             <div className="lg:col-span-6">
-              <BangladeshServiceMap3D lang={lang} />
+              <Suspense
+                fallback={
+                  <div className="w-full h-[380px] sm:h-[420px] lg:h-[460px] rounded-2xl border border-emerald-900/10 bg-[#0d1f16]/95 flex flex-col items-center justify-center gap-2 text-center px-6">
+                    <div className="w-8 h-8 rounded-full border-2 border-emerald-400/30 border-t-emerald-400 animate-spin" />
+                    <span className="text-xs font-medium text-emerald-100/80">
+                      {lang === 'bn'
+                        ? 'বাংলাদেশ ডিজিটাল সেবা নেটওয়ার্ক মানচিত্র লোড হচ্ছে...'
+                        : 'Loading Bangladesh Digital Service Map...'}
+                    </span>
+                  </div>
+                }
+              >
+                <BangladeshServiceMap3D lang={lang} />
+              </Suspense>
             </div>
           </div>
 
@@ -550,12 +573,12 @@ export function HomePage() {
                   <button
                     type="button"
                     onClick={() => {
-                      setTrackingQuery('DSS-DEMO-1001');
+                      setTrackingQuery('DSS-2026-1001');
                       setQuickTrackResult(DEMO_TRACKING_RECORDS[0]);
                     }}
                     className="px-3 py-2 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 transition-colors whitespace-nowrap"
                   >
-                    DSS-DEMO-1001
+                    DSS-2026-1001
                   </button>
                 </div>
               </form>
@@ -564,7 +587,7 @@ export function HomePage() {
                 <div className="bg-[#FCE8E8] rounded-xl p-4 text-xs text-[#991B1B]">
                   {lang === 'bn'
                     ? 'প্রদত্ত কোডে কোনো আবেদন পাওয়া যায়নি। পূর্ণাঙ্গ ট্র্যাকিং পেজে চেষ্টা করুন।'
-                    : 'No demonstration record matched that code. Try DSS-DEMO-1001 or open full tracking.'}
+                    : 'No record matched that code. Try DSS-2026-1001 or open full tracking.'}
                 </div>
               )}
 
@@ -588,7 +611,7 @@ export function HomePage() {
 
             <div className="pt-4 border-t border-emerald-900/10 flex items-center justify-between">
               <span className="text-xs text-[#263B30]/65">
-                {lang === 'bn' ? 'ট্র্যাকিং কোড: DSS-DEMO-1001, 1002' : 'Demo codes: DSS-DEMO-1001, 1002'}
+                {lang === 'bn' ? 'ট্র্যাকিং কোড: DSS-2026-1001, 1002' : 'Tracking codes: DSS-2026-1001, 1002'}
               </span>
               <button
                 type="button"
@@ -887,7 +910,7 @@ export function HomePage() {
                       {lang === 'bn' ? stat.regionNameBn : stat.regionNameEn}
                     </div>
                     <div className="text-xs text-[#263B30]/65 tabular-nums">
-                      {lang === 'bn' ? 'আবেদন:' : 'Demo Applications:'}{' '}
+                      {lang === 'bn' ? 'আবেদন:' : 'Applications:'}{' '}
                       {stat.totalApplications.toLocaleString()}
                     </div>
                   </div>
@@ -962,7 +985,7 @@ export function HomePage() {
             <h2 className="text-xl font-bold text-[#263B30]">{t.home.linksTitle}</h2>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               {[
-                { labelBn: 'নাগরিক পোর্টাল প্রবেশ (ডেমো)', labelEn: 'Citizen Portal Entry (Demo)', to: '/dashboard/citizen' },
+                { labelBn: 'নাগরিক পোর্টাল প্রবেশ', labelEn: 'Citizen Portal Entry', to: '/dashboard/citizen' },
                 { labelBn: 'অনলাইন আবেদন ফরম', labelEn: 'Online Application Form', to: '/apply' },
                 { labelBn: 'আবেদন যাচাই ও ট্র্যাকিং', labelEn: 'Application Verification & Tracking', to: '/tracking' },
                 { labelBn: 'কার্যালয় নির্দেশিকা ও যোগাযোগ', labelEn: 'Office Directory & Contact', to: '/offices' },

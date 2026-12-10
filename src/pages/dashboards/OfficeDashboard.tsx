@@ -31,6 +31,7 @@ import {
   StatusLabel,
 } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+import { parseJsonResponse, readApiErrorMessage } from '../../lib/http';
 
 function parseUpdatedAtMs(raw: unknown): number {
   if (!raw) return 0;
@@ -79,7 +80,10 @@ export function OfficeDashboard() {
 
   const [section, setSection] = useState('assigned');
   const [selectedOfficeId, setSelectedOfficeId] = useState(
-    assignedOfficeId || officesList[1]?.officeId || officesList[0]?.officeId || 'off-dhaka-metro'
+    assignedOfficeId ||
+      officesList.find((o) => o.level !== 'headquarters')?.officeId ||
+      officesList[0]?.officeId ||
+      'off-dhaka-metro'
   );
   const [applications, setApplications] = useState<ServiceApplication[]>([]);
   const [loading, setLoading] = useState(true);
@@ -96,7 +100,9 @@ export function OfficeDashboard() {
       officesList.length > 0 &&
       !officesList.some((o) => o.officeId === selectedOfficeId)
     ) {
-      setSelectedOfficeId(officesList[0].officeId);
+      setSelectedOfficeId(
+        officesList.find((o) => o.level !== 'headquarters')?.officeId || officesList[0].officeId
+      );
     }
   }, [assignedOfficeId, officesList, selectedOfficeId]);
 
@@ -118,19 +124,28 @@ export function OfficeDashboard() {
       type TimedApp = ServiceApplication & { _ts?: number };
       let serverApps: (ServiceApplication & { updatedAt?: string; createdAt?: string })[] = [];
 
-      if (headers.Authorization || headers['X-Firebase-Id-Token']) {
+      const hasAuthSession =
+        Boolean(adminSession && adminSession.expiresAt > Date.now()) ||
+        Boolean(headers.Authorization) ||
+        Boolean(headers['X-Firebase-Id-Token']);
+
+      if (hasAuthSession) {
         const resp = await fetch(
           `/api/applications?officeId=${encodeURIComponent(selectedOfficeId)}`,
-          { headers }
+          { headers, credentials: 'same-origin' }
         ).catch(() => null);
         if (resp?.status === 401 && adminSession) {
-          invalidateAdminSession('Session expired. Please sign in again.');
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Session expired. Please sign in again.'
+          );
         }
         if (resp?.ok) {
-          const data = (await resp.json()) as {
+          const data = await parseJsonResponse<{
             applications?: (ServiceApplication & { updatedAt?: string; createdAt?: string })[];
-          };
-          serverApps = Array.isArray(data.applications) ? data.applications : [];
+          }>(resp);
+          serverApps = Array.isArray(data?.applications) ? data.applications : [];
         }
       }
 
@@ -221,6 +236,7 @@ export function OfficeDashboard() {
         `/api/applications/${encodeURIComponent(applicationId)}`,
         {
           method: 'PATCH',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({
             status: nextStatus,
@@ -235,8 +251,7 @@ export function OfficeDashboard() {
       }
 
       if (resp && !resp.ok && resp.status !== 404) {
-        const err = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(err.error || 'Failed to update application status.');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to update application status.'));
       }
 
       const expressOk = Boolean(resp?.ok);
@@ -306,7 +321,7 @@ export function OfficeDashboard() {
           .join(',')
       ),
     ];
-    const blob = new Blob([lines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${lines.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -451,11 +466,21 @@ export function OfficeDashboard() {
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                      <th className="py-3 pr-4 font-semibold">Tracking & Date</th>
-                      <th className="py-3 pr-4 font-semibold">Applicant & Service</th>
-                      <th className="py-3 pr-4 font-semibold">Review Note</th>
-                      <th className="py-3 pr-4 font-semibold">Status</th>
-                      <th className="py-3 font-semibold text-right">Actions</th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'ট্র্যাকিং ও তারিখ' : 'Tracking & Date'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'আবেদনকারী ও সেবা' : 'Applicant & Service'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'যাচাই মন্তব্য' : 'Review Note'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'অবস্থা' : 'Status'}
+                      </th>
+                      <th className="py-3 font-semibold text-right">
+                        {lang === 'bn' ? 'কার্যক্রম' : 'Actions'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-900/10">

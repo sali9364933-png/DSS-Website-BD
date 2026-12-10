@@ -242,11 +242,15 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
         typeof window !== 'undefined' &&
         window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
       const isSoftwareGl = detectSoftwareWebGL();
+      const isLowPowerMobile =
+        !isSoftwareGl &&
+        typeof window !== 'undefined' &&
+        (window.innerWidth < 768 || (navigator.hardwareConcurrency || 4) <= 4);
 
       let renderer: THREE.WebGLRenderer;
       try {
         renderer = new THREE.WebGLRenderer({
-          antialias: !isSoftwareGl,
+          antialias: !isSoftwareGl && window.innerWidth >= 640,
           powerPreference: 'high-performance',
         });
       } catch {
@@ -266,8 +270,10 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
       renderer.outputColorSpace = THREE.SRGBColorSpace;
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
       renderer.toneMappingExposure = 1.08;
-      renderer.setPixelRatio(isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 1.5));
-      renderer.shadowMap.enabled = !isSoftwareGl;
+      renderer.setPixelRatio(
+        isSoftwareGl || isLowPowerMobile ? 1 : Math.min(window.devicePixelRatio, 1.5)
+      );
+      renderer.shadowMap.enabled = !isSoftwareGl && window.innerWidth >= 640;
       renderer.shadowMap.type = THREE.PCFShadowMap;
 
       const initWidth = Math.max(container.clientWidth, 320);
@@ -850,6 +856,7 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
       let isInView = true;
       let isPageVisible = typeof document === 'undefined' ? true : !document.hidden;
       let isRunning = false;
+      let mobileSkipToggle = false;
 
       function afterDraw(cb: () => void) {
         const gl = renderer.getContext() as WebGL2RenderingContext;
@@ -877,6 +884,13 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
 
       function tick() {
         if (disposed || !isRunning) return;
+        if (isLowPowerMobile && !isFocusing) {
+          mobileSkipToggle = !mobileSkipToggle;
+          if (mobileSkipToggle) {
+            frameId = requestAnimationFrame(tick);
+            return;
+          }
+        }
         const delta = Math.min(clock.getDelta(), 0.1);
         const elapsed = clock.getElapsedTime();
 

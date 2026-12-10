@@ -32,8 +32,8 @@ export function OfficesPage() {
           <h1 className="text-3xl font-bold text-[#263B30]">{t.home.directoryTitle}</h1>
           <p className="text-sm text-[#263B30]/75">
             {lang === 'bn'
-              ? 'বিভাগীয়, জেলা ও উপজেলা পর্যায়ের কার্যালয় তালিকা। প্রদর্শিত ফোন ও ইমেইল কাল্পনিক।'
-              : 'Sample demonstration office directory. Listed phone numbers and emails are fictional placeholders.'}
+              ? 'বিভাগীয়, জেলা ও উপজেলা পর্যায়ের কার্যালয় তালিকা ও যোগাযোগ মাধ্যম।'
+              : 'Divisional, district, and upazila social service office directory.'}
           </p>
         </div>
 

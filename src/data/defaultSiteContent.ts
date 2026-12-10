@@ -23,10 +23,10 @@ export const DEFAULT_SITE_CONTENT: SiteContentDocument = {
     leadershipOfficials: DEMO_LEADERSHIP_OFFICIALS.map((l) => ({ ...l })),
   },
   contact: {
-    phone: '+880-1000-000100 (Demo)',
-    email: 'proposal-demo@safix-agency.example',
-    addressBn: 'সাফিক্স ডিজিটাল এজেন্সি — প্রদর্শনী প্রকল্প ডেস্ক, ঢাকা',
-    addressEn: 'SAFIX Digital Agency — Proposal Demonstration Desk, Dhaka',
+    phone: '+880-1000-000100',
+    email: 'contact@dss-portal.example',
+    addressBn: 'সমাজসেবা ডিজিটাল সেবা ডেস্ক, আগারগাঁও, ঢাকা',
+    addressEn: 'Social Services Digital Desk, Agargaon, Dhaka',
     officeHoursBn: 'রবিবার – বৃহস্পতিবার, সকাল ৯:০০ – বিকাল ৫:০০',
     officeHoursEn: 'Sunday – Thursday, 9:00 AM – 5:00 PM',
   },
@@ -62,7 +62,7 @@ export const DEFAULT_SITE_CONTENT: SiteContentDocument = {
     linksTitle: TRANSLATIONS.bn.home.linksTitle,
     contactTitle: TRANSLATIONS.bn.home.contactTitle,
     contactSubtitle:
-      'সাফিক্স ডিজিটাল এজেন্সি কর্তৃক প্রস্তুতকৃত এই প্রস্তাবনা ও প্রদর্শনী প্ল্যাটফর্ম সম্পর্কে আপনার মতামত বা প্রশ্ন জানান।',
+      'নাগরিক সেবা, আবেদন ও পোর্টাল সংক্রান্ত আপনার মতামত বা যেকোনো জিজ্ঞাসা আমাদের জানান।',
     emergencyTitle: 'জরুরী সেবা',
     emergencySubtitle: 'জরুরি সরকারি সেবা, তথ্য ও তাৎক্ষণিক সহায়তার হেল্পলাইনসমূহ',
     emergencyHelplines: [

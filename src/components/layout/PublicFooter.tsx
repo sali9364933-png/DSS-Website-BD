@@ -36,8 +36,8 @@ export function PublicFooter() {
             </p>
             <p className="text-xs text-[#263B30]/60">
               {lang === 'bn'
-                ? 'প্রস্তাবিত জাতীয় সামাজিক সেবা ডিজিটাইজেশন মডেল'
-                : 'Proposed National Social Services Digitization Model'}
+                ? 'জাতীয় সামাজিক নিরাপত্তা ও কল্যাণ সেবা পোর্টাল'
+                : 'National Social Security & Welfare Services Portal'}
             </p>
           </div>
 

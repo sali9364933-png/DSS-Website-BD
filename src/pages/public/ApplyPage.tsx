@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useSearchParams, Link } from 'react-router-dom';
 import {
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
 } from '../../types/dss';
 import { ErrorAlert } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
+import { readApiErrorMessage } from '../../lib/http';
 
 const DIVISIONS = [
   'Dhaka',
@@ -28,6 +29,10 @@ const DIVISIONS = [
   'Barishal',
   'Mymensingh',
 ];
+
+function normalizeBnDigits(raw: string): string {
+  return raw.replace(/[০-৯]/g, (d) => String('০১২৩৪৫৬৭৮৯'.indexOf(d)));
+}
 
 function computeAgeYears(dob: string): number | undefined {
   if (!dob) return undefined;
@@ -63,7 +68,9 @@ export function ApplyPage() {
     searchParams.get('service') || servicesList[0]?.serviceId || 'srv-old-age'
   );
   const [officeId, setOfficeId] = useState(
-    activeOffices[1]?.officeId || activeOffices[0]?.officeId || 'off-dhaka-metro'
+    activeOffices.find((o) => o.level !== 'headquarters')?.officeId ||
+      activeOffices[0]?.officeId ||
+      'off-dhaka-metro'
   );
 
   // Section 2: Personal Information
@@ -122,6 +129,7 @@ export function ApplyPage() {
 
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const errorRef = useRef<HTMLDivElement | null>(null);
   const [submittedRecord, setSubmittedRecord] = useState<{
     trackingCode: string;
     applicantName: string;
@@ -165,39 +173,53 @@ export function ApplyPage() {
   }, [servicesList, serviceId]);
 
   useEffect(() => {
+    if (errorMsg) {
+      errorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }, [errorMsg]);
+
+  useEffect(() => {
     if (
       activeOffices.length > 0 &&
       !activeOffices.some((o) => o.officeId === officeId)
     ) {
-      setOfficeId(activeOffices[0].officeId);
+      setOfficeId(
+        activeOffices.find((o) => o.level !== 'headquarters')?.officeId ||
+          activeOffices[0].officeId
+      );
     }
   }, [activeOffices, officeId]);
 
   useEffect(() => {
     if (!user) return;
-    if (user.displayName && !applicantName) {
-      setApplicantName(user.displayName);
+    if (user.displayName) {
+      setApplicantName((prev) => prev || user.displayName || '');
     }
-    if (user.email && !email) {
-      setEmail(user.email);
+    if (user.email) {
+      setEmail((prev) => prev || user.email || '');
     }
-    // Prefill saved profile/private details if available
+    let cancelled = false;
+    // Prefill saved profile/private details without overwriting active user edits
     Promise.all([
       getDoc(doc(db, 'users', user.uid)).catch(() => null),
       getDoc(doc(db, 'users', user.uid, 'private', 'details')).catch(() => null),
     ]).then(([uSnap, pSnap]) => {
+      if (cancelled) return;
       if (uSnap?.exists()) {
         const u = uSnap.data();
-        if (u.division) setDivision(String(u.division));
-        if (u.district) setDistrict(String(u.district));
+        if (u.division) setDivision((prev) => (prev === 'Dhaka' ? String(u.division) : prev));
+        if (u.district) setDistrict((prev) => (prev === 'Dhaka' ? String(u.district) : prev));
       }
       if (pSnap?.exists()) {
         const p = pSnap.data();
-        if (p.phone && !mobileNumber) setMobileNumber(String(p.phone));
-        if (p.demoNidRef && !nidOrBirthReg) setNidOrBirthReg(String(p.demoNidRef));
-        if (p.email && !email) setEmail(String(p.email));
+        if (p.phone) setMobileNumber((prev) => prev || String(p.phone));
+        if (p.demoNidRef) setNidOrBirthReg((prev) => prev || String(p.demoNidRef));
+        if (p.email) setEmail((prev) => prev || String(p.email));
       }
     });
+    return () => {
+      cancelled = true;
+    };
   }, [user]);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -216,14 +238,17 @@ export function ApplyPage() {
     const cleanName = applicantName.trim();
     const cleanFather = fatherName.trim();
     const cleanMother = motherName.trim();
-    const cleanNid = nidOrBirthReg.trim().replace(/\s+/g, '');
-    const cleanMobile = mobileNumber.trim().replace(/[\s-]/g, '');
+    const cleanNid = normalizeBnDigits(nidOrBirthReg).trim().replace(/\s+/g, '');
+    const normalizedMobile = normalizeBnDigits(mobileNumber).trim().replace(/[\s-]/g, '');
+    const cleanMobile = /^(?:\+?88)(01[3-9]\d{8})$/.test(normalizedMobile)
+      ? normalizedMobile.replace(/^(?:\+?88)/, '')
+      : normalizedMobile;
     const cleanUpazila = upazilaThana.trim();
     const cleanUnion = unionWard.trim();
     const cleanVillage = villageHouse.trim();
     const cleanPermanent = (sameAsPresent ? presentAddressJoined : permanentAddress).trim();
     const cleanOccupation = occupation.trim();
-    const cleanAccount = accountNumber.trim();
+    const cleanAccount = normalizeBnDigits(accountNumber).trim();
     const cleanRemarks = remarks.trim().slice(0, BLUEPRINT_CONSTRAINTS.remarks.max);
 
     if (
@@ -279,8 +304,8 @@ export function ApplyPage() {
       return;
     }
 
-    const incomeNum = Number(monthlyIncome);
-    const membersNum = Number(familyMembers);
+    const incomeNum = Number(normalizeBnDigits(monthlyIncome));
+    const membersNum = Number(normalizeBnDigits(familyMembers));
     if (!cleanOccupation || !Number.isFinite(incomeNum) || incomeNum < 0 || !Number.isFinite(membersNum) || membersNum < 1) {
       setErrorMsg(
         bn
@@ -360,6 +385,7 @@ export function ApplyPage() {
       const headers = await getUserAuthHeaders();
       const resp = await fetch('/api/applications', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...headers,
@@ -380,8 +406,7 @@ export function ApplyPage() {
         if (resp.status === 401 && adminSession) {
           invalidateAdminSession('Session expired. Please sign in again.');
         }
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Failed to save application.');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to save application.'));
       }
 
       let firestoreAppSaved = false;
@@ -428,6 +453,7 @@ export function ApplyPage() {
         const docId = `doc-${Date.now()}-${i}-${Math.floor(Math.random() * 1000)}`;
         await fetch('/api/documents', {
           method: 'POST',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({
             documentId: docId,
@@ -1330,6 +1356,12 @@ export function ApplyPage() {
               </label>
             </div>
           </section>
+
+          {errorMsg && (
+            <div ref={errorRef}>
+              <ErrorAlert message={errorMsg} />
+            </div>
+          )}
 
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-emerald-900/10">
             <span className="text-xs text-[#263B30]/65">

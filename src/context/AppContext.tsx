@@ -39,6 +39,7 @@ import {
 import { TRANSLATIONS } from '../i18n/translations';
 import { DEFAULT_SITE_CONTENT } from '../data/defaultSiteContent';
 import { DEMO_NOTICES, DEMO_OFFICES, DEMO_SERVICES, DEMO_STATISTICS } from '../data/demoData';
+import { parseApiResult, parseJsonResponse } from '../lib/http';
 
 const BOOTSTRAPPED_ADMIN_EMAIL = 'safix532@gmail.com';
 
@@ -84,6 +85,25 @@ function localizeAdminAuthError(message: string, lang: Language): string {
   if (lower.includes('session expired')) {
     return 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।';
   }
+  if (lower.includes('admin username already exists')) {
+    return 'এই ইউজারনেমটি দিয়ে আগে থেকেই একটি অ্যাডমিন অ্যাকাউন্ট রয়েছে।';
+  }
+  if (lower.includes('cannot remove the last remaining admin')) {
+    return 'সর্বশেষ সক্রিয় অ্যাডমিন অ্যাকাউন্টটি মুছে ফেলা যাবে না।';
+  }
+  if (lower.includes('failed to add admin account')) {
+    return 'নতুন অ্যাডমিন অ্যাকাউন্ট যুক্ত করা যায়নি।';
+  }
+  if (lower.includes('api endpoint not found') || lower.includes('(404)')) {
+    return 'সার্ভারের অ্যাডমিন API রুট পাওয়া যায়নি (404)। অনুগ্রহ করে সর্বশেষ কোডসহ সাইটটি পুনরায় ডিপ্লয় করুন।';
+  }
+  if (
+    lower.includes('server error') ||
+    lower.includes('unexpected token') ||
+    lower.includes('not valid json')
+  ) {
+    return 'সার্ভার থেকে সঠিক তথ্য পাওয়া যায়নি। অনুগ্রহ করে কিছুক্ষণ পর আবার চেষ্টা করুন।';
+  }
   return message;
 }
 
@@ -98,7 +118,9 @@ export interface AdminAuthStatus {
   setupRequired: boolean;
   envConfigured: boolean;
   usingEnvBootstrap?: boolean;
+  serverless?: boolean;
   username: string | null;
+  usernames?: string[];
 }
 
 interface AppContextValue {
@@ -130,13 +152,23 @@ interface AppContextValue {
   invalidateAdminSession: (message?: string) => void;
   adminAuthStatus: AdminAuthStatus | null;
   refreshAdminAuthStatus: () => Promise<void>;
-  setupAdminCredentials: (username: string, password: string) => Promise<void>;
+  setupAdminCredentials: (
+    username: string,
+    password: string
+  ) => Promise<{ serverless?: boolean }>;
   loginAdminWithPassword: (username: string, password: string) => Promise<void>;
   updateAdminCredentials: (payload: {
     currentPassword?: string;
     newUsername: string;
     newPassword: string;
-  }) => Promise<void>;
+  }) => Promise<{ serverless?: boolean; usernames?: string[] }>;
+  addAdminAccount: (
+    username: string,
+    password: string
+  ) => Promise<{ username: string; usernames: string[]; serverless?: boolean }>;
+  removeAdminAccount: (
+    username: string
+  ) => Promise<{ usernames: string[]; serverless?: boolean }>;
   getAdminAuthHeaders: () => Promise<Record<string, string>>;
   getUserAuthHeaders: () => Promise<Record<string, string>>;
   isAdmin: boolean;
@@ -189,17 +221,59 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     if (incomingMs > 0) {
       siteContentUpdatedAtRef.current = incomingMs;
     }
+    const rawContact = {
+      ...DEFAULT_SITE_CONTENT.contact,
+      ...(data.contact || {}),
+    };
+    const cleanContact = {
+      ...rawContact,
+      phone: rawContact.phone.replace(/\s*\(Demo\)$/i, '').trim(),
+      email:
+        rawContact.email === 'proposal-demo@safix-agency.example'
+          ? DEFAULT_SITE_CONTENT.contact.email
+          : rawContact.email,
+      addressBn:
+        rawContact.addressBn === 'সাফিক্স ডিজিটাল এজেন্সি — প্রদর্শনী প্রকল্প ডেস্ক, ঢাকা'
+          ? DEFAULT_SITE_CONTENT.contact.addressBn
+          : rawContact.addressBn,
+      addressEn:
+        rawContact.addressEn === 'SAFIX Digital Agency — Proposal Demonstration Desk, Dhaka'
+          ? DEFAULT_SITE_CONTENT.contact.addressEn
+          : rawContact.addressEn,
+    };
+
+    const rawBn = {
+      ...DEFAULT_SITE_CONTENT.bn,
+      ...(data.bn || {}),
+    };
+    const rawEn = {
+      ...DEFAULT_SITE_CONTENT.en,
+      ...(data.en || {}),
+    };
+
     setSiteContent({
       docId: 'main',
       updatedBy: data.updatedBy || 'admin',
       updatedAt: data.updatedAt,
-      contact: {
-        ...DEFAULT_SITE_CONTENT.contact,
-        ...(data.contact || {}),
-      },
+      contact: cleanContact,
       bn: {
-        ...DEFAULT_SITE_CONTENT.bn,
-        ...(data.bn || {}),
+        ...rawBn,
+        heroEyebrow:
+          rawBn.heroEyebrow === 'ডিজিটাল সামাজিক সুরক্ষা রূপান্তর প্রস্তাবনা'
+            ? DEFAULT_SITE_CONTENT.bn.heroEyebrow
+            : rawBn.heroEyebrow,
+        heroSubtitle:
+          rawBn.heroSubtitle.includes('প্ল্যাটফর্মের প্রদর্শনী')
+            ? DEFAULT_SITE_CONTENT.bn.heroSubtitle
+            : rawBn.heroSubtitle,
+        footerNotice:
+          rawBn.footerNotice.includes('ডেমো')
+            ? DEFAULT_SITE_CONTENT.bn.footerNotice
+            : rawBn.footerNotice,
+        footerCopyright:
+          rawBn.footerCopyright === '© ২০২৬ SAFIX Digital Agency — প্রস্তাবনা ও প্রদর্শনী প্রকল্প'
+            ? DEFAULT_SITE_CONTENT.bn.footerCopyright
+            : rawBn.footerCopyright,
         metrics:
           Array.isArray(data.bn?.metrics) && data.bn.metrics.length > 0
             ? data.bn.metrics
@@ -210,8 +284,11 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             : DEFAULT_SITE_CONTENT.bn.emergencyHelplines,
       },
       en: {
-        ...DEFAULT_SITE_CONTENT.en,
-        ...(data.en || {}),
+        ...rawEn,
+        footerCopyright:
+          rawEn.footerCopyright === '© 2026 SAFIX Digital Agency — Independent Proposal Demo'
+            ? DEFAULT_SITE_CONTENT.en.footerCopyright
+            : rawEn.footerCopyright,
         metrics:
           Array.isArray(data.en?.metrics) && data.en.metrics.length > 0
             ? data.en.metrics
@@ -330,17 +407,19 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         fetch('/api/admin-auth/session', { credentials: 'same-origin' }).catch(() => null),
       ]);
       if (statusResp.ok) {
-        const status = (await statusResp.json()) as AdminAuthStatus;
-        setAdminAuthStatus(status);
+        const status = await parseJsonResponse<AdminAuthStatus>(statusResp);
+        if (status) {
+          setAdminAuthStatus(status);
+        }
       }
       if (sessionResp && sessionResp.ok) {
-        const sessionData = (await sessionResp.json()) as {
+        const sessionData = await parseJsonResponse<{
           authenticated?: boolean;
           username?: string;
           expiresAt?: number;
-        };
+        }>(sessionResp);
         if (
-          sessionData.authenticated &&
+          sessionData?.authenticated &&
           typeof sessionData.username === 'string' &&
           typeof sessionData.expiresAt === 'number' &&
           sessionData.expiresAt > Date.now()
@@ -360,7 +439,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
               expiresAt: sessionData.expiresAt!,
             };
           });
-        } else if (sessionData.authenticated === false) {
+        } else if (sessionData?.authenticated === false) {
           setAdminSession((prev) => (prev?.token === 'cookie' ? null : prev));
         }
       }
@@ -371,15 +450,16 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
 
   const refreshServerCms = useCallback(async () => {
     try {
-      const resp = await fetch('/api/cms/state');
+      const resp = await fetch('/api/cms/state', { credentials: 'same-origin' });
       if (!resp.ok) return;
-      const data = (await resp.json()) as {
+      const data = await parseJsonResponse<{
         siteContent?: Partial<SiteContentDocument>;
         services?: DssService[];
         offices?: DssOffice[];
         notices?: PublicNotice[];
         statistics?: StatisticsSummary[];
-      };
+      }>(resp);
+      if (!data) return;
       if (data.siteContent) {
         applySiteContentIfNewer(data.siteContent);
       }
@@ -453,11 +533,13 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             return {
               officeId: x.officeId,
               nameBn: x.nameBn,
-              nameEn: x.nameEn,
+              nameEn: String(x.nameEn || '').replace(/\s*\(Demo(?:\s+HQ)?\)$/i, (m) =>
+                m.toLowerCase().includes('hq') ? ' (HQ)' : ''
+              ),
               level: x.level,
               division: x.division,
               district: x.district,
-              demoPhone: x.demoPhone || '',
+              demoPhone: String(x.demoPhone || '').replace(/\s*\(Demo\)$/i, ''),
               demoEmail: x.demoEmail || '',
               isActive: Boolean(x.isActive),
             };
@@ -496,7 +578,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
             statId: x.statId,
             scope: x.scope,
             regionNameBn: x.regionNameBn,
-            regionNameEn: x.regionNameEn,
+            regionNameEn: String(x.regionNameEn || '').replace(/\s*\(Demo\)$/i, ''),
             totalApplications,
             activeBeneficiaries,
             coverageRateLabel: `${pct}%`,
@@ -736,19 +818,15 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = (await resp.json()) as {
+      const { data, errorMessage } = await parseApiResult<{
         error?: string;
         token?: string;
         username?: string;
         expiresAt?: number;
-      };
-      if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-        throw new Error(
-          localizeAdminAuthError(
-            data.error || 'Failed to configure admin credentials',
-            lang
-          )
-        );
+        serverless?: boolean;
+      }>(resp, 'Failed to configure admin credentials');
+      if (!resp.ok || !data?.token || !data?.username || !data?.expiresAt) {
+        throw new Error(localizeAdminAuthError(errorMessage, lang));
       }
       setAdminSession({
         token: data.token,
@@ -756,6 +834,7 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         expiresAt: data.expiresAt,
       });
       await refreshAdminAuthStatus();
+      return { serverless: data.serverless };
     } catch (err) {
       const msg =
         err instanceof Error
@@ -780,16 +859,14 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username, password }),
       });
-      const data = (await resp.json()) as {
+      const { data, errorMessage } = await parseApiResult<{
         error?: string;
         token?: string;
         username?: string;
         expiresAt?: number;
-      };
-      if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-        throw new Error(
-          localizeAdminAuthError(data.error || 'Invalid username or password.', lang)
-        );
+      }>(resp, 'Invalid username or password.');
+      if (!resp.ok || !data?.token || !data?.username || !data?.expiresAt) {
+        throw new Error(localizeAdminAuthError(errorMessage, lang));
       }
       setAdminSession({
         token: data.token,
@@ -811,42 +888,122 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
     }
   };
 
-  const updateAdminCredentials = async (payload: {
-    currentPassword?: string;
-    newUsername: string;
-    newPassword: string;
-  }) => {
-    const authHeaders = await getAdminAuthHeaders();
-    const resp = await fetch('/api/admin-auth/credentials', {
-      method: 'PUT',
-      credentials: 'same-origin',
-      headers: {
-        'Content-Type': 'application/json',
-        ...authHeaders,
-      },
-      body: JSON.stringify(payload),
-    });
-    const data = (await resp.json()) as {
-      error?: string;
-      token?: string;
-      username?: string;
-      expiresAt?: number;
-    };
-    if (!resp.ok || !data.token || !data.username || !data.expiresAt) {
-      throw new Error(
-        localizeAdminAuthError(
-          data.error || 'Failed to update admin credentials',
-          lang
-        )
+  const updateAdminCredentials = useCallback(
+    async (payload: {
+      currentPassword?: string;
+      newUsername: string;
+      newPassword: string;
+    }) => {
+      const authHeaders = await getAdminAuthHeaders();
+      const resp = await fetch('/api/admin-auth/credentials', {
+        method: 'PUT',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify(payload),
+      });
+      const { data, errorMessage } = await parseApiResult<{
+        error?: string;
+        token?: string;
+        username?: string;
+        usernames?: string[];
+        expiresAt?: number;
+        serverless?: boolean;
+      }>(resp, 'Failed to update admin credentials');
+      if (!resp.ok || !data?.token || !data?.username || !data?.expiresAt) {
+        throw new Error(localizeAdminAuthError(errorMessage, lang));
+      }
+      setAdminSession({
+        token: data.token,
+        username: data.username,
+        expiresAt: data.expiresAt,
+      });
+      await refreshAdminAuthStatus();
+      return { serverless: data.serverless, usernames: data.usernames };
+    },
+    [getAdminAuthHeaders, lang, refreshAdminAuthStatus]
+  );
+
+  const addAdminAccount = useCallback(
+    async (username: string, password: string) => {
+      const authHeaders = await getAdminAuthHeaders();
+      const resp = await fetch('/api/admin-auth/admins', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: {
+          'Content-Type': 'application/json',
+          ...authHeaders,
+        },
+        body: JSON.stringify({ username, password }),
+      });
+      const { data, errorMessage } = await parseApiResult<{
+        error?: string;
+        username?: string;
+        usernames?: string[];
+        serverless?: boolean;
+      }>(resp, 'Failed to add admin account.');
+      if (!resp.ok || !data?.username) {
+        if (resp.status === 401 && adminSession) {
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Admin session expired. Please sign in again.'
+          );
+        }
+        throw new Error(localizeAdminAuthError(errorMessage, lang));
+      }
+      await refreshAdminAuthStatus();
+      return {
+        username: data.username,
+        usernames: Array.isArray(data.usernames) ? data.usernames : [data.username],
+        serverless: data.serverless,
+      };
+    },
+    [adminSession, getAdminAuthHeaders, invalidateAdminSession, lang, refreshAdminAuthStatus]
+  );
+
+  const removeAdminAccount = useCallback(
+    async (username: string) => {
+      const authHeaders = await getAdminAuthHeaders();
+      const resp = await fetch(
+        `/api/admin-auth/admins/${encodeURIComponent(username)}`,
+        {
+          method: 'DELETE',
+          credentials: 'same-origin',
+          headers: authHeaders,
+        }
       );
-    }
-    setAdminSession({
-      token: data.token,
-      username: data.username,
-      expiresAt: data.expiresAt,
-    });
-    await refreshAdminAuthStatus();
-  };
+      const { data, errorMessage } = await parseApiResult<{
+        error?: string;
+        usernames?: string[];
+        serverless?: boolean;
+      }>(resp, 'Failed to remove admin account.');
+      if (!resp.ok) {
+        if (resp.status === 401 && adminSession) {
+          invalidateAdminSession(
+            lang === 'bn'
+              ? 'অ্যাডমিন সেশনের মেয়াদ শেষ হয়েছে। অনুগ্রহ করে পুনরায় লগইন করুন।'
+              : 'Admin session expired. Please sign in again.'
+          );
+        }
+        throw new Error(localizeAdminAuthError(errorMessage, lang));
+      }
+      if (
+        adminSession &&
+        adminSession.username.toLowerCase() === username.toLowerCase()
+      ) {
+        setAdminSession(null);
+      }
+      await refreshAdminAuthStatus();
+      return {
+        usernames: Array.isArray(data?.usernames) ? data.usernames : [],
+        serverless: data?.serverless,
+      };
+    },
+    [adminSession, getAdminAuthHeaders, invalidateAdminSession, lang, refreshAdminAuthStatus]
+  );
 
   const signInWithGoogle = async () => {
     setAuthBusy(true);
@@ -928,6 +1085,8 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       setupAdminCredentials,
       loginAdminWithPassword,
       updateAdminCredentials,
+      addAdminAccount,
+      removeAdminAccount,
       getAdminAuthHeaders,
       getUserAuthHeaders,
       isAdmin: effectiveRole === 'central_admin',
@@ -955,6 +1114,9 @@ export function AppProvider({ children }: { children: React.ReactNode }) {
       invalidateAdminSession,
       adminAuthStatus,
       refreshAdminAuthStatus,
+      updateAdminCredentials,
+      addAdminAccount,
+      removeAdminAccount,
       getAdminAuthHeaders,
       getUserAuthHeaders,
     ]

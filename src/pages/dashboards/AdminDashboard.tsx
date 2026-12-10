@@ -23,6 +23,7 @@ import {
   Download,
   RefreshCw,
   Image as ImageIcon,
+  UserPlus,
 } from 'lucide-react';
 import {
   collection,
@@ -63,6 +64,7 @@ import {
   DashboardLayout,
   DashboardNavItem,
 } from '../../components/layout/DashboardLayout';
+import { parseJsonResponse, readApiErrorMessage } from '../../lib/http';
 import { EmptyState, ErrorAlert, LoadingSkeletonRows, StatusLabel } from '../../components/ui/StateDisplay';
 import { ApplicationFormDetailsView } from '../../components/ui/ApplicationFormDetailsView';
 import { MediaManagerSection } from '../../components/admin/MediaManagerSection';
@@ -124,6 +126,8 @@ export function AdminDashboard() {
     invalidateAdminSession,
     setupAdminCredentials,
     updateAdminCredentials,
+    addAdminAccount,
+    removeAdminAccount,
     getAdminAuthHeaders,
     t,
     siteContent,
@@ -152,7 +156,15 @@ export function AdminDashboard() {
   const [seeding, setSeeding] = useState(false);
   const [seedDone, setSeedDone] = useState(false);
 
-  // Admin Login Credentials state
+  // Admin Login Credentials & Multi-Admin state
+  const [credMode, setCredMode] = useState<'add' | 'update'>(() =>
+    adminAuthStatus?.setupRequired ? 'update' : 'add'
+  );
+  const [addAdminUsername, setAddAdminUsername] = useState('');
+  const [addAdminPassword, setAddAdminPassword] = useState('');
+  const [addAdminConfirmPassword, setAddAdminConfirmPassword] = useState('');
+  const [showAddPasswords, setShowAddPasswords] = useState(false);
+  const [confirmRemoveUsername, setConfirmRemoveUsername] = useState<string | null>(null);
   const [credCurrentPassword, setCredCurrentPassword] = useState('');
   const [credNewUsername, setCredNewUsername] = useState('');
   const [credNewPassword, setCredNewPassword] = useState('');
@@ -179,7 +191,11 @@ export function AdminDashboard() {
   const [rolesMap, setRolesMap] = useState<Record<string, RoleAssignment>>({});
   const [roleUidInput, setRoleUidInput] = useState('');
   const [roleSelectInput, setRoleSelectInput] = useState<UserRole>('office_staff');
-  const [roleOfficeInput, setRoleOfficeInput] = useState('off-dhaka-metro');
+  const [roleOfficeInput, setRoleOfficeInput] = useState(
+    officesList.find((o) => o.level !== 'headquarters')?.officeId ||
+      officesList[0]?.officeId ||
+      'off-dhaka-metro'
+  );
 
   useEffect(() => {
     if (!isCmsDirtyRef.current) {
@@ -187,14 +203,33 @@ export function AdminDashboard() {
     }
   }, [siteContent]);
 
+  useEffect(() => {
+    setSeedDone(false);
+  }, [servicesList, officesList, noticesList]);
+
+  useEffect(() => {
+    if (
+      officesList.length > 0 &&
+      !officesList.some((o) => o.officeId === roleOfficeInput)
+    ) {
+      setRoleOfficeInput(
+        officesList.find((o) => o.level !== 'headquarters')?.officeId ||
+          officesList[0].officeId
+      );
+    }
+  }, [officesList, roleOfficeInput]);
+
   const credUsernameInitializedRef = useRef(false);
   useEffect(() => {
-    const initialUsername = adminAuthStatus?.username || adminSession?.username;
+    const initialUsername = adminSession?.username || adminAuthStatus?.username;
     if (!credUsernameInitializedRef.current && initialUsername) {
       setCredNewUsername(initialUsername);
       credUsernameInitializedRef.current = true;
     }
-  }, [adminAuthStatus?.username, adminSession?.username]);
+    if (adminAuthStatus?.setupRequired) {
+      setCredMode('update');
+    }
+  }, [adminAuthStatus?.username, adminAuthStatus?.setupRequired, adminSession?.username]);
 
   const loadOperationalData = useCallback(async () => {
     if (!user && !adminSession) return;
@@ -202,10 +237,10 @@ export function AdminDashboard() {
     try {
       const headers = await getAdminAuthHeaders();
       const [appResp, cmpResp, docResp, contactResp] = await Promise.all([
-        fetch('/api/applications', { headers }).catch(() => null),
-        fetch('/api/complaints', { headers }).catch(() => null),
-        fetch('/api/documents', { headers }).catch(() => null),
-        fetch('/api/contact', { headers }).catch(() => null),
+        fetch('/api/applications', { headers, credentials: 'same-origin' }).catch(() => null),
+        fetch('/api/complaints', { headers, credentials: 'same-origin' }).catch(() => null),
+        fetch('/api/documents', { headers, credentials: 'same-origin' }).catch(() => null),
+        fetch('/api/contact', { headers, credentials: 'same-origin' }).catch(() => null),
       ]);
 
       if (
@@ -232,20 +267,20 @@ export function AdminDashboard() {
       let serverDocs: ServerDocRow[] = [];
 
       if (appResp?.ok) {
-        const d = (await appResp.json()) as { applications?: ServerAppRow[] };
-        serverApps = Array.isArray(d.applications) ? d.applications : [];
+        const d = await parseJsonResponse<{ applications?: ServerAppRow[] }>(appResp);
+        serverApps = Array.isArray(d?.applications) ? d.applications : [];
       }
       if (cmpResp?.ok) {
-        const d = (await cmpResp.json()) as { complaints?: ServerCmpRow[] };
-        serverCmps = Array.isArray(d.complaints) ? d.complaints : [];
+        const d = await parseJsonResponse<{ complaints?: ServerCmpRow[] }>(cmpResp);
+        serverCmps = Array.isArray(d?.complaints) ? d.complaints : [];
       }
       if (docResp?.ok) {
-        const d = (await docResp.json()) as { documents?: ServerDocRow[] };
-        serverDocs = Array.isArray(d.documents) ? d.documents : [];
+        const d = await parseJsonResponse<{ documents?: ServerDocRow[] }>(docResp);
+        serverDocs = Array.isArray(d?.documents) ? d.documents : [];
       }
       if (contactResp?.ok) {
-        const d = (await contactResp.json()) as { contacts?: ContactInquiry[] };
-        setInquiries(Array.isArray(d.contacts) ? d.contacts : []);
+        const d = await parseJsonResponse<{ contacts?: ContactInquiry[] }>(contactResp);
+        setInquiries(Array.isArray(d?.contacts) ? d.contacts : []);
       }
 
       let fsApps: (ServiceApplication & { updatedAtMs: number })[] = [];
@@ -312,18 +347,36 @@ export function AdminDashboard() {
           });
         }
         if (uSnap) {
-          setUsersList(
-            uSnap.docs.map((x) => {
-              const data = x.data();
-              return {
-                uid: data.uid,
-                displayName: data.displayName,
-                preferredLang: data.preferredLang || 'bn',
-                division: data.division,
-                district: data.district,
-              };
+          const baseUsers: UserAccount[] = uSnap.docs.map((x) => {
+            const data = x.data();
+            return {
+              uid: data.uid,
+              displayName: data.displayName,
+              preferredLang: data.preferredLang || 'bn',
+              division: data.division,
+              district: data.district,
+            };
+          });
+          const withEmails = await Promise.all(
+            baseUsers.map(async (u, idx) => {
+              if (idx >= 30 || !u.uid) return u;
+              try {
+                const privSnap = await getDoc(
+                  doc(db, 'users', u.uid, 'private', 'details')
+                );
+                if (privSnap.exists()) {
+                  const privData = privSnap.data();
+                  if (typeof privData.email === 'string') {
+                    return { ...u, email: privData.email };
+                  }
+                }
+              } catch {
+                // Private email lookup optional
+              }
+              return u;
             })
           );
+          setUsersList(withEmails);
         }
         if (rSnap) {
           const map: Record<string, RoleAssignment> = {};
@@ -415,7 +468,7 @@ export function AdminDashboard() {
     },
     {
       id: 'credentials',
-      label: lang === 'bn' ? 'অ্যাডমিন লগইন ও পাসওয়ার্ড' : 'Admin Username & Password',
+      label: lang === 'bn' ? 'অ্যাডমিন অ্যাকাউন্ট ও পাসওয়ার্ড' : 'Admin Accounts & Passwords',
       Icon: KeyRound,
     },
     {
@@ -508,26 +561,110 @@ export function AdminDashboard() {
 
     setSaving(true);
     try {
-      if (adminAuthStatus?.setupRequired) {
-        await setupAdminCredentials(trimmedUser, credNewPassword);
-      } else {
-        await updateAdminCredentials({
-          currentPassword: credCurrentPassword || undefined,
-          newUsername: trimmedUser,
-          newPassword: credNewPassword,
-        });
-      }
+      const credRes = adminAuthStatus?.setupRequired
+        ? await setupAdminCredentials(trimmedUser, credNewPassword)
+        : await updateAdminCredentials({
+            currentPassword: credCurrentPassword || undefined,
+            newUsername: trimmedUser,
+            newPassword: credNewPassword,
+          });
       setCredCurrentPassword('');
       setCredNewPassword('');
       setCredConfirmPassword('');
+      const isServerlessWithoutEnv =
+        Boolean(credRes?.serverless || adminAuthStatus?.serverless) &&
+        !adminAuthStatus?.envConfigured;
       setSaveSuccess(
-        lang === 'bn'
-          ? 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সফলভাবে সংরক্ষিত হয়েছে।'
-          : 'Admin username and password have been updated successfully.'
+        isServerlessWithoutEnv
+          ? lang === 'bn'
+            ? 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড বর্তমান সার্ভার সেশনের জন্য সংরক্ষিত হয়েছে। Vercel-এ স্থায়ীভাবে সেভ রাখতে Environment Variables-এ ADMIN_USERNAME ও ADMIN_PASSWORD যোগ করুন।'
+            : 'Admin credentials saved for the active server session. To make them permanent across Vercel restarts, set ADMIN_USERNAME and ADMIN_PASSWORD in Vercel Environment Variables.'
+          : lang === 'bn'
+            ? 'অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সফলভাবে সংরক্ষিত হয়েছে।'
+            : 'Admin username and password have been updated successfully.'
       );
     } catch (err) {
       setErrorMsg(
         err instanceof Error ? err.message : 'Failed to update credentials'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleAddAdminAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setErrorMsg(null);
+    setSaveSuccess(null);
+
+    const trimmedUser = addAdminUsername.trim();
+    if (trimmedUser.length < 3) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'নতুন অ্যাডমিন ইউজারনেম কমপক্ষে ৩ অক্ষরের হতে হবে।'
+          : 'New admin username must be at least 3 characters.'
+      );
+      return;
+    }
+    if (addAdminPassword.length < 6) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'পাসওয়ার্ড কমপক্ষে ৬ অক্ষরের হতে হবে।'
+          : 'Password must be at least 6 characters.'
+      );
+      return;
+    }
+    if (addAdminPassword !== addAdminConfirmPassword) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'পাসওয়ার্ড এবং নিশ্চিতকরণ পাসওয়ার্ড মিলছে না।'
+          : 'Password and confirmation do not match.'
+      );
+      return;
+    }
+
+    setSaving(true);
+    try {
+      const res = await addAdminAccount(trimmedUser, addAdminPassword);
+      setAddAdminUsername('');
+      setAddAdminPassword('');
+      setAddAdminConfirmPassword('');
+      const isServerlessWithoutEnv =
+        Boolean(res.serverless || adminAuthStatus?.serverless) &&
+        !adminAuthStatus?.envConfigured;
+      setSaveSuccess(
+        isServerlessWithoutEnv
+          ? lang === 'bn'
+            ? `নতুন অ্যাডমিন "${res.username}" বর্তমান সার্ভার সেশনে যুক্ত হয়েছে। Vercel-এ স্থায়ী অ্যাক্সেস দিতে নিচের Google RBAC অপশন ব্যবহার করুন।`
+            : `Admin "${res.username}" added for active server sessions. For permanent access on Vercel, also grant Google Admin RBAC below.`
+          : lang === 'bn'
+            ? `নতুন অ্যাডমিন "${res.username}" সফলভাবে যুক্ত করা হয়েছে। এখন এই ইউজারনেম ও পাসওয়ার্ড দিয়ে লগইন করা যাবে।`
+            : `New admin "${res.username}" added successfully. They can now sign in with this username and password.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to add admin account'
+      );
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveAdminAccount = async (targetUsername: string) => {
+    setErrorMsg(null);
+    setSaveSuccess(null);
+    setSaving(true);
+    try {
+      await removeAdminAccount(targetUsername);
+      setConfirmRemoveUsername(null);
+      setSaveSuccess(
+        lang === 'bn'
+          ? `অ্যাডমিন "${targetUsername}" মুছে ফেলা হয়েছে।`
+          : `Admin "${targetUsername}" removed.`
+      );
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? err.message : 'Failed to remove admin account'
       );
     } finally {
       setSaving(false);
@@ -569,6 +706,7 @@ export function AdminDashboard() {
       const authHeaders = await getAdminAuthHeaders();
       const resp = await fetch('/api/cms/site-content', {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -589,8 +727,9 @@ export function AdminDashboard() {
               : 'Admin session expired. Please sign in again.'
           );
         }
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Failed to save site content');
+        if (!(resp.status === 404 && user && role === 'central_admin')) {
+          throw new Error(await readApiErrorMessage(resp, 'Failed to save site content'));
+        }
       }
 
       isCmsDirtyRef.current = false;
@@ -659,6 +798,7 @@ export function AdminDashboard() {
       const authHeaders = await getAdminAuthHeaders();
       const resp = await fetch('/api/cms/site-content', {
         method: 'PUT',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -679,8 +819,11 @@ export function AdminDashboard() {
               : 'Admin session expired. Please sign in again.'
           );
         }
-        const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Failed to save media configuration');
+        if (!(resp.status === 404 && user && role === 'central_admin')) {
+          throw new Error(
+            await readApiErrorMessage(resp, 'Failed to save media configuration')
+          );
+        }
       }
 
       isCmsDirtyRef.current = false;
@@ -728,6 +871,7 @@ export function AdminDashboard() {
     const authHeaders = await getAdminAuthHeaders();
     const resp = await fetch('/api/cms/catalog', {
       method: 'PUT',
+      credentials: 'same-origin',
       headers: {
         'Content-Type': 'application/json',
         ...authHeaders,
@@ -742,8 +886,9 @@ export function AdminDashboard() {
             : 'Admin session expired. Please sign in again.'
         );
       }
-      const errData = (await resp.json().catch(() => ({}))) as { error?: string };
-      throw new Error(errData.error || 'Failed to sync catalog');
+      if (!(resp.status === 404 && user && role === 'central_admin')) {
+        throw new Error(await readApiErrorMessage(resp, 'Failed to sync catalog'));
+      }
     }
   };
 
@@ -755,6 +900,7 @@ export function AdminDashboard() {
       const authHeaders = await getAdminAuthHeaders();
       const seedResp = await fetch('/api/cms/seed', {
         method: 'POST',
+        credentials: 'same-origin',
         headers: {
           'Content-Type': 'application/json',
           ...authHeaders,
@@ -773,8 +919,11 @@ export function AdminDashboard() {
               : 'Admin session expired. Please sign in again.'
           );
         }
-        const errData = (await seedResp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(errData.error || 'Failed to seed catalog on server');
+        if (!(seedResp.status === 404 && user && role === 'central_admin')) {
+          throw new Error(
+            await readApiErrorMessage(seedResp, 'Failed to seed catalog on server')
+          );
+        }
       }
 
       if (user && role === 'central_admin') {
@@ -1104,6 +1253,7 @@ export function AdminDashboard() {
         `/api/applications/${encodeURIComponent(applicationId)}`,
         {
           method: 'PATCH',
+          credentials: 'same-origin',
           headers: { 'Content-Type': 'application/json', ...headers },
           body: JSON.stringify({
             status,
@@ -1123,8 +1273,7 @@ export function AdminDashboard() {
       }
 
       if (resp && !resp.ok && resp.status !== 404) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to update application');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to update application'));
       }
 
       const expressOk = Boolean(resp?.ok);
@@ -1192,6 +1341,7 @@ export function AdminDashboard() {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(`/api/complaints/${encodeURIComponent(complaintId)}`, {
         method: 'PATCH',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           status,
@@ -1209,8 +1359,7 @@ export function AdminDashboard() {
       }
 
       if (resp && !resp.ok && resp.status !== 404) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to update complaint');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to update complaint'));
       }
 
       const expressOk = Boolean(resp?.ok);
@@ -1259,6 +1408,7 @@ export function AdminDashboard() {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(`/api/documents/${encodeURIComponent(documentId)}`, {
         method: 'PATCH',
+        credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', ...headers },
         body: JSON.stringify({
           verifiedStatus,
@@ -1276,8 +1426,7 @@ export function AdminDashboard() {
       }
 
       if (resp && !resp.ok && resp.status !== 404) {
-        const d = (await resp.json().catch(() => ({}))) as { error?: string };
-        throw new Error(d.error || 'Failed to verify document');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to verify document'));
       }
 
       const expressOk = Boolean(resp?.ok);
@@ -1323,6 +1472,7 @@ export function AdminDashboard() {
       const headers = await getAdminAuthHeaders();
       const resp = await fetch(`/api/contact/${encodeURIComponent(inquiryId)}`, {
         method: 'DELETE',
+        credentials: 'same-origin',
         headers,
       });
       if (resp.status === 401 && adminSession) {
@@ -1334,7 +1484,7 @@ export function AdminDashboard() {
         return;
       }
       if (!resp.ok) {
-        throw new Error('Failed to remove contact message');
+        throw new Error(await readApiErrorMessage(resp, 'Failed to remove contact message'));
       }
       setInquiries((prev) => prev.filter((i) => i.inquiryId !== inquiryId));
       setSaveSuccess(lang === 'bn' ? 'বার্তা মুছে ফেলা হয়েছে।' : 'Inquiry removed.');
@@ -1402,6 +1552,38 @@ export function AdminDashboard() {
     }
   };
 
+  const handleQuickMakeAdmin = async (targetUid: string, displayLabel: string) => {
+    if (!user || role !== 'central_admin') return;
+    setErrorMsg(null);
+    setSaveSuccess(null);
+    setSaving(true);
+    try {
+      await setDoc(doc(db, 'roles', targetUid), {
+        uid: targetUid,
+        role: 'central_admin',
+        assignedBy: user.uid,
+        updatedAt: serverTimestamp(),
+      });
+      setRolesMap((prev) => ({
+        ...prev,
+        [targetUid]: {
+          uid: targetUid,
+          role: 'central_admin',
+          assignedBy: user.uid,
+        },
+      }));
+      setSaveSuccess(
+        lang === 'bn'
+          ? `"${displayLabel}" এখন স্থায়ী Google অ্যাডমিন হিসেবে নির্ধারিত হয়েছেন।`
+          : `"${displayLabel}" has been granted permanent Google Admin access.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to assign admin role');
+    } finally {
+      setSaving(false);
+    }
+  };
+
   const handleExportAdminCsv = () => {
     const header = [
       'TrackingCode',
@@ -1443,7 +1625,7 @@ export function AdminDashboard() {
           .join(',')
       ),
     ];
-    const blob = new Blob([rows.join('\n')], { type: 'text/csv;charset=utf-8;' });
+    const blob = new Blob([`\uFEFF${rows.join('\n')}`], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
@@ -2196,15 +2378,15 @@ export function AdminDashboard() {
                 <span>
                   {seedDone
                     ? lang === 'bn'
-                      ? 'ডেমো ক্যাটালগ সিড সম্পন্ন'
-                      : 'Demo Catalog Seeded'
+                      ? 'ক্যাটালগ সিড সম্পন্ন'
+                      : 'Catalog Seeded'
                     : seeding
                       ? lang === 'bn'
                         ? 'সংরক্ষণ হচ্ছে...'
                         : 'Seeding...'
                       : lang === 'bn'
-                        ? 'ফায়ারস্টোর ডেমো ক্যাটালগ সিড করুন'
-                        : 'Seed Demo Catalog to Firestore'}
+                        ? 'ফায়ারস্টোর ক্যাটালগ সিড করুন'
+                        : 'Seed Catalog to Firestore'}
                 </span>
               </button>
             </div>
@@ -2345,11 +2527,11 @@ export function AdminDashboard() {
                     }
                     className="px-3 py-2 rounded-lg border border-emerald-900/20 text-sm bg-white"
                   >
-                    <option value="allowance">allowance</option>
-                    <option value="disability">disability</option>
-                    <option value="child_welfare">child_welfare</option>
-                    <option value="training">training</option>
-                    <option value="rehabilitation">rehabilitation</option>
+                    <option value="allowance">{lang === 'bn' ? 'ভাতা কর্মসূচি' : 'Allowance'}</option>
+                    <option value="disability">{lang === 'bn' ? 'প্রতিবন্ধী কল্যাণ' : 'Disability'}</option>
+                    <option value="child_welfare">{lang === 'bn' ? 'শিশু কল্যাণ' : 'Child Welfare'}</option>
+                    <option value="training">{lang === 'bn' ? 'দক্ষতা প্রশিক্ষণ' : 'Training'}</option>
+                    <option value="rehabilitation">{lang === 'bn' ? 'পুনর্বাসন ও সংস্থা' : 'Rehabilitation'}</option>
                   </select>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold">
                     <input
@@ -2362,7 +2544,7 @@ export function AdminDashboard() {
                         })
                       }
                     />
-                    <span>Online Enabled</span>
+                    <span>{lang === 'bn' ? 'অনলাইন আবেদন সক্রিয়' : 'Online Enabled'}</span>
                   </label>
                   <div className="ml-auto flex gap-2">
                     <button
@@ -2370,14 +2552,14 @@ export function AdminDashboard() {
                       onClick={() => setEditingService(null)}
                       className="px-4 py-2 rounded-lg border border-emerald-900/15 text-xs font-semibold"
                     >
-                      Cancel
+                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                     </button>
                     <button
                       type="submit"
                       disabled={saving}
                       className="px-4 py-2 rounded-lg bg-[#16834A] text-white text-xs font-semibold"
                     >
-                      Save Service
+                      {lang === 'bn' ? 'সেবা সংরক্ষণ করুন' : 'Save Service'}
                     </button>
                   </div>
                 </div>
@@ -2536,10 +2718,10 @@ export function AdminDashboard() {
                     }
                     className="px-3.5 py-2 rounded-lg border border-emerald-900/20 text-sm bg-white"
                   >
-                    <option value="headquarters">headquarters</option>
-                    <option value="division">division</option>
-                    <option value="district">district</option>
-                    <option value="upazila">upazila</option>
+                    <option value="headquarters">{lang === 'bn' ? 'সদর দপ্তর' : 'Headquarters'}</option>
+                    <option value="division">{lang === 'bn' ? 'বিভাগীয়' : 'Division'}</option>
+                    <option value="district">{lang === 'bn' ? 'জেলা' : 'District'}</option>
+                    <option value="upazila">{lang === 'bn' ? 'উপজেলা / শহর' : 'Upazila'}</option>
                   </select>
                   <label className="inline-flex items-center gap-2 text-xs font-semibold px-1">
                     <input
@@ -2552,7 +2734,7 @@ export function AdminDashboard() {
                         })
                       }
                     />
-                    <span>{lang === 'bn' ? 'সক্রিয় কার্যালয় (Active)' : 'Active Office'}</span>
+                    <span>{lang === 'bn' ? 'সক্রিয় কার্যালয়' : 'Active Office'}</span>
                   </label>
                 </div>
                 <div className="flex justify-end gap-2">
@@ -2561,14 +2743,14 @@ export function AdminDashboard() {
                     onClick={() => setEditingOffice(null)}
                     className="px-4 py-2 rounded-lg border border-emerald-900/15 text-xs font-semibold"
                   >
-                    Cancel
+                    {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                   </button>
                   <button
                     type="submit"
                     disabled={saving}
                     className="px-4 py-2 rounded-lg bg-[#16834A] text-white text-xs font-semibold"
                   >
-                    Save Office
+                    {lang === 'bn' ? 'কার্যালয় সংরক্ষণ করুন' : 'Save Office'}
                   </button>
                 </div>
               </form>
@@ -2703,10 +2885,10 @@ export function AdminDashboard() {
                     }
                     className="px-3 py-2 rounded-lg border border-emerald-900/20 text-sm bg-white"
                   >
-                    <option value="announcement">announcement</option>
-                    <option value="circular">circular</option>
-                    <option value="emergency">emergency</option>
-                    <option value="event">event</option>
+                    <option value="announcement">{lang === 'bn' ? 'ঘোষণা' : 'Announcement'}</option>
+                    <option value="circular">{lang === 'bn' ? 'পরিপত্র' : 'Circular'}</option>
+                    <option value="emergency">{lang === 'bn' ? 'জরুরি সতর্কতা' : 'Emergency'}</option>
+                    <option value="event">{lang === 'bn' ? 'অনুষ্ঠান / কার্যক্রম' : 'Event'}</option>
                   </select>
                   <select
                     value={editingNotice.priority}
@@ -2718,9 +2900,9 @@ export function AdminDashboard() {
                     }
                     className="px-3 py-2 rounded-lg border border-emerald-900/20 text-sm bg-white"
                   >
-                    <option value="normal">normal</option>
-                    <option value="highlight">highlight</option>
-                    <option value="urgent">urgent</option>
+                    <option value="normal">{lang === 'bn' ? 'সাধারণ' : 'Normal'}</option>
+                    <option value="highlight">{lang === 'bn' ? 'গুরুত্বপূর্ণ' : 'Highlight'}</option>
+                    <option value="urgent">{lang === 'bn' ? 'জরুরি' : 'Urgent'}</option>
                   </select>
                   <input
                     type="text"
@@ -2754,14 +2936,14 @@ export function AdminDashboard() {
                       onClick={() => setEditingNotice(null)}
                       className="px-4 py-2 rounded-lg border border-emerald-900/15 text-xs font-semibold"
                     >
-                      Cancel
+                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
                     </button>
                     <button
                       type="submit"
                       disabled={saving}
                       className="px-4 py-2 rounded-lg bg-[#16834A] text-white text-xs font-semibold"
                     >
-                      Save Notice
+                      {lang === 'bn' ? 'নোটিশ সংরক্ষণ করুন' : 'Save Notice'}
                     </button>
                   </div>
                 </div>
@@ -2809,27 +2991,27 @@ export function AdminDashboard() {
           </div>
         )}
 
-        {/* ADMIN USERNAME & PASSWORD SETTINGS */}
+        {/* ADMIN ACCOUNTS & PASSWORD MANAGEMENT */}
         {section === 'credentials' && (
-          <div className="space-y-6">
+          <div className="space-y-6 max-w-2xl">
             <div className="bg-white border border-emerald-900/10 rounded-2xl p-6 space-y-2">
               <div className="flex items-center gap-2.5 text-[#16834A]">
                 <KeyRound className="w-5 h-5" />
                 <h1 className="text-xl font-bold text-[#263B30]">
                   {lang === 'bn'
-                    ? 'অ্যাডমিন প্যানেল ইউজারনেম ও পাসওয়ার্ড ব্যবস্থাপনা'
-                    : 'Admin Panel Username & Password Settings'}
+                    ? 'অ্যাডমিন অ্যাকাউন্ট ও পাসওয়ার্ড ব্যবস্থাপনা'
+                    : 'Admin Accounts & Password Settings'}
                 </h1>
               </div>
               <p className="text-xs text-[#263B30]/75 leading-relaxed">
                 {lang === 'bn'
-                  ? 'লগইন পেজ থেকে অ্যাডমিন প্যানেলে প্রবেশের জন্য ইউজারনেম ও পাসওয়ার্ড এখান থেকে নির্ধারণ বা পরিবর্তন করুন।'
-                  : 'Configure or change the username and password used to sign into the Admin Panel.'}
+                  ? 'লগইন পেজ থেকে প্রবেশের জন্য নতুন অ্যাডমিন অ্যাকাউন্ট যুক্ত করুন অথবা নিজের ইউজারনেম ও পাসওয়ার্ড পরিবর্তন করুন।'
+                  : 'Add new admin username/password accounts or update your existing credentials.'}
               </p>
             </div>
 
             {adminAuthStatus?.usingEnvBootstrap && (
-              <div className="bg-[#FFF3CD]/70 border border-amber-900/15 rounded-2xl p-5 space-y-1.5 text-sm text-[#263B30] max-w-2xl">
+              <div className="bg-[#FFF3CD]/70 border border-amber-900/15 rounded-2xl p-5 space-y-1.5 text-sm text-[#263B30]">
                 <div className="font-bold text-xs">
                   {lang === 'bn'
                     ? 'প্রাথমিক এনভায়রনমেন্ট সিক্রেট (ADMIN_PASSWORD) সক্রিয় রয়েছে'
@@ -2837,32 +3019,287 @@ export function AdminDashboard() {
                 </div>
                 <p className="text-xs leading-relaxed text-[#263B30]/85">
                   {lang === 'bn'
-                    ? `বর্তমানে প্রাথমিক ইউজারনেম "${adminAuthStatus.username || 'admin'}" ও এনভায়রনমেন্ট সিক্রেট পাসওয়ার্ড ব্যবহৃত হচ্ছে। নিচের ফর্ম থেকে নতুন ইউজারনেম ও পাসওয়ার্ড সেভ করলে তা অ্যাডমিন প্যানেলের নিজস্ব লগইন তথ্য হিসেবে সংরক্ষিত হয়ে যাবে।`
-                    : `Currently using initial username "${adminAuthStatus.username || 'admin'}" from environment secrets. Saving new credentials below will apply your custom Admin Panel username and password.`}
+                    ? `প্রাথমিক ইউজারনেম "${adminAuthStatus.username || 'admin'}" সক্রিয় আছে। নতুন অ্যাডমিন যুক্ত করলে সেটি আলাদা অ্যাকাউন্ট হিসেবে যোগ হবে, আর পরিবর্তন ট্যাবে গেলে বর্তমানটি বদলানো যাবে।`
+                    : `Initial username "${adminAuthStatus.username || 'admin'}" from environment secrets is active. Adding a new admin creates an additional login without overwriting existing access.`}
                 </p>
               </div>
             )}
 
-            <form
-              onSubmit={handleSaveCredentials}
-              className="bg-white border border-emerald-900/10 rounded-2xl p-6 space-y-5 max-w-2xl"
-            >
-                <div className="bg-[#EAF5EE]/70 border border-emerald-900/10 rounded-xl p-4 flex items-center justify-between gap-4">
-                  <div className="space-y-0.5">
-                    <div className="text-xs font-semibold text-[#16834A]">
-                      {lang === 'bn' ? 'বর্তমান অবস্থা' : 'Current Credential Status'}
-                    </div>
-                    <div className="text-sm font-bold text-[#263B30]">
-                      {adminAuthStatus?.setupRequired
-                        ? lang === 'bn'
-                          ? 'এখনো কোনো ইউজারনেম/পাসওয়ার্ড সেট করা হয়নি'
-                          : 'Not configured yet'
-                        : lang === 'bn'
-                          ? `সক্রিয় ইউজারনেম: ${adminAuthStatus?.username || adminSession?.username || 'admin'}`
-                          : `Active Username: ${adminAuthStatus?.username || adminSession?.username || 'admin'}`}
+            {adminAuthStatus?.serverless && !adminAuthStatus?.envConfigured && (
+              <div className="bg-[#EAF5EE]/80 border border-emerald-900/15 rounded-2xl p-5 space-y-1.5 text-sm text-[#263B30]">
+                <div className="font-bold text-xs text-[#16834A]">
+                  {lang === 'bn'
+                    ? 'সার্ভারলেস (Vercel) পরিবেশ সক্রিয় রয়েছে'
+                    : 'Serverless (Vercel) Environment Notice'}
+                </div>
+                <p className="text-xs leading-relaxed text-[#263B30]/85">
+                  {lang === 'bn'
+                    ? 'ইউজারনেম/পাসওয়ার্ড Vercel সার্ভারলেস রিস্টার্টের পর রিসেট হতে পারে। স্থায়ী নতুন অ্যাডমিন বানাতে নিচের Google অ্যাডমিন (RBAC) ব্যবহার করা সবচেয়ে নিরাপদ।'
+                    : 'Runtime username/password changes in Vercel serverless tmp storage can reset on cold starts. For permanent additional admins, use Google Admin RBAC below.'}
+                </p>
+              </div>
+            )}
+
+            {/* Active Admin Accounts List */}
+            <div className="bg-white border border-emerald-900/10 rounded-2xl p-6 space-y-4">
+              <div className="flex items-center justify-between gap-3">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-5 h-5 text-[#16834A]" />
+                  <h2 className="text-sm font-bold text-[#263B30]">
+                    {lang === 'bn' ? 'সক্রিয় অ্যাডমিন অ্যাকাউন্টসমূহ' : 'Active Admin Accounts'}
+                  </h2>
+                </div>
+                <span className="text-xs font-mono font-semibold text-[#16834A] bg-[#EAF5EE] px-2.5 py-1 rounded-lg">
+                  {(adminAuthStatus?.usernames?.length ?? (adminAuthStatus?.username ? 1 : 0))}{' '}
+                  {lang === 'bn' ? 'টি অ্যাকাউন্ট' : 'accounts'}
+                </span>
+              </div>
+
+              {adminAuthStatus?.setupRequired ? (
+                <div className="text-xs text-[#263B30]/75 bg-[#F7FAF8] border border-emerald-900/10 rounded-xl p-3.5">
+                  {lang === 'bn'
+                    ? 'এখনো কোনো ইউজারনেম/পাসওয়ার্ড সেট করা হয়নি। নিচের ফর্ম থেকে প্রথম অ্যাকাউন্ট তৈরি করুন।'
+                    : 'No username/password configured yet. Create your first admin account below.'}
+                </div>
+              ) : (
+                <div className="divide-y divide-emerald-900/10 border border-emerald-900/10 rounded-xl overflow-hidden">
+                  {(adminAuthStatus?.usernames && adminAuthStatus.usernames.length > 0
+                    ? adminAuthStatus.usernames
+                    : adminAuthStatus?.username
+                      ? [adminAuthStatus.username]
+                      : []
+                  ).map((uname) => {
+                    const isCurrentActor =
+                      adminSession?.username?.toLowerCase() === uname.toLowerCase();
+                    const canDelete =
+                      (adminAuthStatus?.usernames?.length ?? 1) > 1;
+                    return (
+                      <div
+                        key={uname}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 bg-[#F7FAF8]/60"
+                      >
+                        <div className="flex items-center gap-2.5">
+                          <span className="font-mono text-sm font-bold text-[#263B30]">
+                            {uname}
+                          </span>
+                          {isCurrentActor && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EAF5EE] text-[#16834A]">
+                              {lang === 'bn' ? 'বর্তমান সেশন' : 'Current'}
+                            </span>
+                          )}
+                        </div>
+                        {canDelete && (
+                          <div className="flex items-center gap-2">
+                            {confirmRemoveUsername === uname ? (
+                              <>
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => handleRemoveAdminAccount(uname)}
+                                  className="px-2.5 py-1 rounded-lg bg-[#991B1B] text-white text-xs font-semibold hover:bg-red-800 disabled:opacity-50"
+                                >
+                                  {lang === 'bn' ? 'নিশ্চিত মুছুন' : 'Confirm'}
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={saving}
+                                  onClick={() => setConfirmRemoveUsername(null)}
+                                  className="px-2.5 py-1 rounded-lg border border-emerald-900/15 text-xs font-semibold text-[#263B30]"
+                                >
+                                  {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={saving}
+                                onClick={() => setConfirmRemoveUsername(uname)}
+                                aria-label={`Remove admin ${uname}`}
+                                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-900/15 text-xs font-semibold text-[#991B1B] hover:bg-[#FCE8E8]"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>{lang === 'bn' ? 'মুছুন' : 'Remove'}</span>
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Mode Switch Tabs */}
+            {!adminAuthStatus?.setupRequired && (
+              <div className="flex flex-wrap gap-1.5 p-1 bg-white border border-emerald-900/10 rounded-xl w-fit">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCredMode('add');
+                    setErrorMsg(null);
+                    setSaveSuccess(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    credMode === 'add'
+                      ? 'bg-[#16834A] text-white'
+                      : 'text-[#263B30]/75 hover:text-[#16834A]'
+                  }`}
+                >
+                  <UserPlus className="w-3.5 h-3.5" />
+                  <span>{lang === 'bn' ? 'নতুন অ্যাডমিন যুক্ত করুন' : 'Add New Admin'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCredMode('update');
+                    setErrorMsg(null);
+                    setSaveSuccess(null);
+                  }}
+                  className={`inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-xs font-semibold transition-colors ${
+                    credMode === 'update'
+                      ? 'bg-[#16834A] text-white'
+                      : 'text-[#263B30]/75 hover:text-[#16834A]'
+                  }`}
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>
+                    {lang === 'bn' ? 'নিজের ইউজারনেম/পাসওয়ার্ড পরিবর্তন' : 'Update Own Credentials'}
+                  </span>
+                </button>
+              </div>
+            )}
+
+            {/* Add New Admin Form */}
+            {!adminAuthStatus?.setupRequired && credMode === 'add' && (
+              <form
+                onSubmit={handleAddAdminAccount}
+                className="bg-white border border-emerald-900/10 rounded-2xl p-6 space-y-5"
+              >
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-[#263B30]">
+                    {lang === 'bn'
+                      ? 'নতুন অ্যাডমিন অ্যাকাউন্ট তৈরি করুন'
+                      : 'Create Additional Admin Account'}
+                  </h2>
+                  <p className="text-xs text-[#263B30]/70">
+                    {lang === 'bn'
+                      ? 'এটি বিদ্যমান অ্যাডমিন অ্যাকাউন্ট ঠিক রেখেই নতুন আরেকজন অ্যাডমিন যুক্ত করবে।'
+                      : 'Adds another admin login without overwriting your existing account.'}
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-semibold text-[#263B30]">
+                    {lang === 'bn' ? 'নতুন অ্যাডমিন ইউজারনেম' : 'New Admin Username'}
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    minLength={3}
+                    maxLength={64}
+                    autoComplete="off"
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    placeholder={lang === 'bn' ? 'যেমন: @safiul' : 'e.g., @safiul'}
+                    value={addAdminUsername}
+                    onChange={(e) => setAddAdminUsername(e.target.value)}
+                    className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
+                  />
+                  <p className="text-[11px] text-[#263B30]/60">
+                    {lang === 'bn'
+                      ? '৩–৬৪ অক্ষর (ইংরেজি অক্ষর, সংখ্যা, ., _, -, @)'
+                      : '3–64 characters (letters, numbers, ., _, -, @)'}
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#263B30]">
+                      {lang === 'bn' ? 'পাসওয়ার্ড' : 'Password'}
+                    </label>
+                    <div className="relative">
+                      <input
+                        type={showAddPasswords ? 'text' : 'password'}
+                        required
+                        minLength={6}
+                        maxLength={128}
+                        autoComplete="new-password"
+                        placeholder={lang === 'bn' ? 'ন্যূনতম ৬ অক্ষর' : 'Minimum 6 chars'}
+                        value={addAdminPassword}
+                        onChange={(e) => setAddAdminPassword(e.target.value)}
+                        className="w-full px-3.5 py-2.5 pr-10 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowAddPasswords((p) => !p)}
+                        aria-label={showAddPasswords ? 'Hide passwords' : 'Show passwords'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-[#263B30]/60 hover:text-[#16834A] p-1"
+                      >
+                        {showAddPasswords ? (
+                          <EyeOff className="w-4 h-4" />
+                        ) : (
+                          <Eye className="w-4 h-4" />
+                        )}
+                      </button>
                     </div>
                   </div>
-                  <ShieldCheck className="w-6 h-6 text-[#16834A] shrink-0" />
+
+                  <div className="space-y-1.5">
+                    <label className="block text-xs font-semibold text-[#263B30]">
+                      {lang === 'bn' ? 'পাসওয়ার্ড নিশ্চিত করুন' : 'Confirm Password'}
+                    </label>
+                    <input
+                      type={showAddPasswords ? 'text' : 'password'}
+                      required
+                      minLength={6}
+                      maxLength={128}
+                      autoComplete="new-password"
+                      value={addAdminConfirmPassword}
+                      onChange={(e) => setAddAdminConfirmPassword(e.target.value)}
+                      className="w-full px-3.5 py-2.5 rounded-lg border border-emerald-900/20 text-sm focus:border-[#16834A] outline-none"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 flex justify-end">
+                  <button
+                    type="submit"
+                    disabled={saving}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-lg bg-[#16834A] text-white text-xs font-semibold hover:bg-[#126B3C] disabled:opacity-60"
+                  >
+                    <UserPlus className="w-4 h-4" />
+                    <span>
+                      {saving
+                        ? lang === 'bn'
+                          ? 'যুক্ত হচ্ছে...'
+                          : 'Adding...'
+                        : lang === 'bn'
+                          ? 'নতুন অ্যাডমিন যুক্ত করুন'
+                          : 'Add Admin Account'}
+                    </span>
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* Update Own / Initial Credentials Form */}
+            {(adminAuthStatus?.setupRequired || credMode === 'update') && (
+              <form
+                onSubmit={handleSaveCredentials}
+                className="bg-white border border-emerald-900/10 rounded-2xl p-6 space-y-5"
+              >
+                <div className="space-y-1">
+                  <h2 className="text-base font-bold text-[#263B30]">
+                    {adminAuthStatus?.setupRequired
+                      ? lang === 'bn'
+                        ? 'প্রাথমিক অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড সেট করুন'
+                        : 'Set Initial Admin Credentials'
+                      : lang === 'bn'
+                        ? 'বর্তমান অ্যাডমিন ইউজারনেম ও পাসওয়ার্ড পরিবর্তন করুন'
+                        : 'Update Own Username & Password'}
+                  </h2>
                 </div>
 
                 {!adminAuthStatus?.setupRequired &&
@@ -2988,6 +3425,34 @@ export function AdminDashboard() {
                   </button>
                 </div>
               </form>
+            )}
+
+            {/* Google RBAC Permanent Admin Shortcut */}
+            <div className="bg-white border border-emerald-900/10 rounded-2xl p-6 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+              <div className="space-y-1">
+                <div className="text-sm font-bold text-[#263B30]">
+                  {lang === 'bn'
+                    ? 'Google অ্যাকাউন্ট দিয়ে স্থায়ী নতুন অ্যাডমিন যুক্ত করুন'
+                    : 'Grant Permanent Admin via Google Account (RBAC)'}
+                </div>
+                <p className="text-xs text-[#263B30]/75 leading-relaxed">
+                  {lang === 'bn'
+                    ? 'ব্যবহারকারী একবার Google দিয়ে লগইন করলে নাগরিক ব্যবস্থাপনা → রোল (RBAC) থেকে এক ক্লিকেই তাকে স্থায়ী অ্যাডমিন বানানো যাবে।'
+                    : 'Once a user signs in with Google, promote them to permanent central_admin with one click under Citizen Oversight → Users & Roles.'}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setSection('citizens');
+                  setCitizenTab('roles');
+                }}
+                className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 shrink-0"
+              >
+                <Users className="w-4 h-4" />
+                <span>{lang === 'bn' ? 'রোল (RBAC) খুলুন' : 'Open Users & Roles'}</span>
+              </button>
+            </div>
           </div>
         )}
 
@@ -3018,20 +3483,42 @@ export function AdminDashboard() {
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div className="flex flex-wrap gap-1.5 p-1 bg-[#F7FAF8] border border-emerald-900/10 rounded-xl w-fit">
                 {(['all', 'submitted', 'under_review', 'approved', 'rejected'] as const).map(
-                  (st) => (
-                    <button
-                      key={st}
-                      type="button"
-                      onClick={() => setAppStatusFilter(st)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
-                        appStatusFilter === st
-                          ? 'bg-[#16834A] text-white'
-                          : 'text-[#263B30]/75 hover:text-[#16834A]'
-                      }`}
-                    >
-                      {st}
-                    </button>
-                  )
+                  (st) => {
+                    const filterLabel =
+                      st === 'all'
+                        ? lang === 'bn'
+                          ? 'সকল'
+                          : 'All'
+                        : st === 'submitted'
+                          ? lang === 'bn'
+                            ? 'দাখিলকৃত'
+                            : 'Submitted'
+                          : st === 'under_review'
+                            ? lang === 'bn'
+                              ? 'যাচাই চলমান'
+                              : 'Under Review'
+                            : st === 'approved'
+                              ? lang === 'bn'
+                                ? 'অনুমোদিত'
+                                : 'Approved'
+                              : lang === 'bn'
+                                ? 'প্রত্যাখ্যাত'
+                                : 'Rejected';
+                    return (
+                      <button
+                        key={st}
+                        type="button"
+                        onClick={() => setAppStatusFilter(st)}
+                        className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors ${
+                          appStatusFilter === st
+                            ? 'bg-[#16834A] text-white'
+                            : 'text-[#263B30]/75 hover:text-[#16834A]'
+                        }`}
+                      >
+                        {filterLabel}
+                      </button>
+                    );
+                  }
                 )}
               </div>
               <input
@@ -3059,11 +3546,21 @@ export function AdminDashboard() {
                 <table className="w-full text-left text-sm">
                   <thead>
                     <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                      <th className="py-3 pr-4 font-semibold">Tracking & Date</th>
-                      <th className="py-3 pr-4 font-semibold">Applicant & Program</th>
-                      <th className="py-3 pr-4 font-semibold">Office Remarks</th>
-                      <th className="py-3 pr-4 font-semibold">Status</th>
-                      <th className="py-3 font-semibold text-right">Actions</th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'ট্র্যাকিং ও তারিখ' : 'Tracking & Date'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'আবেদনকারী ও সেবা' : 'Applicant & Program'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'অফিস মন্তব্য' : 'Office Remarks'}
+                      </th>
+                      <th className="py-3 pr-4 font-semibold">
+                        {lang === 'bn' ? 'অবস্থা' : 'Status'}
+                      </th>
+                      <th className="py-3 font-semibold text-right">
+                        {lang === 'bn' ? 'কার্যক্রম' : 'Actions'}
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-emerald-900/10">
@@ -3144,10 +3641,16 @@ export function AdminDashboard() {
                                     }`}
                                   >
                                     {st === 'under_review'
-                                      ? 'Review'
+                                      ? lang === 'bn'
+                                        ? 'যাচাই'
+                                        : 'Review'
                                       : st === 'approved'
-                                        ? 'Approve'
-                                        : 'Reject'}
+                                        ? lang === 'bn'
+                                          ? 'অনুমোদন'
+                                          : 'Approve'
+                                        : lang === 'bn'
+                                          ? 'প্রত্যাখ্যান'
+                                          : 'Reject'}
                                   </button>
                                 ))}
                               </div>
@@ -3232,7 +3735,13 @@ export function AdminDashboard() {
                             onClick={() => handleUpdateComplaintStatus(cmp.complaintId, st)}
                             className="px-2.5 py-1 rounded border border-emerald-900/15 text-xs font-semibold hover:bg-[#EAF5EE] disabled:opacity-40"
                           >
-                            {st === 'in_progress' ? 'In Progress' : 'Resolve'}
+                            {st === 'in_progress'
+                              ? lang === 'bn'
+                                ? 'কার্যক্রম চলমান'
+                                : 'In Progress'
+                              : lang === 'bn'
+                                ? 'সমাধান সম্পন্ন'
+                                : 'Resolve'}
                           </button>
                         ))}
                       </div>
@@ -3253,10 +3762,18 @@ export function AdminDashboard() {
                   <table className="w-full text-left text-sm">
                     <thead>
                       <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                        <th className="py-2.5 pr-4 font-semibold">File Name</th>
-                        <th className="py-2.5 pr-4 font-semibold">Type & App</th>
-                        <th className="py-2.5 pr-4 font-semibold">Status</th>
-                        <th className="py-2.5 font-semibold text-right">Action</th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'ফাইলের নাম' : 'File Name'}
+                        </th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'নথির ধরন ও আবেদন' : 'Type & App'}
+                        </th>
+                        <th className="py-2.5 pr-4 font-semibold">
+                          {lang === 'bn' ? 'অবস্থা' : 'Status'}
+                        </th>
+                        <th className="py-2.5 font-semibold text-right">
+                          {lang === 'bn' ? 'কার্যক্রম' : 'Action'}
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-emerald-900/10">
@@ -3277,7 +3794,7 @@ export function AdminDashboard() {
                                 onClick={() => handleVerifyDocument(docItem.documentId, 'verified')}
                                 className="px-2.5 py-1 rounded bg-[#EAF5EE] text-[#16834A] text-xs font-semibold"
                               >
-                                Verify
+                                {lang === 'bn' ? 'যাচাই করুন' : 'Verify'}
                               </button>
                               <button
                                 type="button"
@@ -3285,7 +3802,7 @@ export function AdminDashboard() {
                                 onClick={() => handleVerifyDocument(docItem.documentId, 'rejected')}
                                 className="px-2.5 py-1 rounded bg-[#FCE8E8] text-[#991B1B] text-xs font-semibold"
                               >
-                                Reject
+                                {lang === 'bn' ? 'প্রত্যাখ্যান' : 'Reject'}
                               </button>
                             </div>
                           </td>
@@ -3339,31 +3856,37 @@ export function AdminDashboard() {
                 <div className="space-y-5">
                   <form onSubmit={handleAssignUserRole} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end bg-[#F7FAF8] p-4 rounded-xl border border-emerald-900/10">
                     <div className="space-y-1">
-                      <label className="block text-xs font-semibold">User UID</label>
+                      <label className="block text-xs font-semibold">
+                        {lang === 'bn' ? 'ব্যবহারকারী UID' : 'User UID'}
+                      </label>
                       <input
                         type="text"
                         required
                         value={roleUidInput}
                         onChange={(e) => setRoleUidInput(e.target.value)}
-                        placeholder="Firebase UID"
+                        placeholder={lang === 'bn' ? 'Firebase UID দিন' : 'Firebase UID'}
                         className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs font-mono bg-white"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="block text-xs font-semibold">Role</label>
+                      <label className="block text-xs font-semibold">
+                        {lang === 'bn' ? 'ভূমিকা (Role)' : 'Role'}
+                      </label>
                       <select
                         value={roleSelectInput}
                         onChange={(e) => setRoleSelectInput(e.target.value as UserRole)}
                         className="w-full px-3 py-2 rounded-lg border border-emerald-900/20 text-xs bg-white"
                       >
-                        <option value="citizen">citizen</option>
-                        <option value="office_staff">office_staff</option>
-                        <option value="researcher">researcher</option>
-                        <option value="central_admin">central_admin</option>
+                        <option value="citizen">{lang === 'bn' ? 'নাগরিক (Citizen)' : 'citizen'}</option>
+                        <option value="office_staff">{lang === 'bn' ? 'অফিস কর্মকর্তা (Office Staff)' : 'office_staff'}</option>
+                        <option value="researcher">{lang === 'bn' ? 'গবেষক (Researcher)' : 'researcher'}</option>
+                        <option value="central_admin">{lang === 'bn' ? 'কেন্দ্রীয় অ্যাডমিন (Central Admin)' : 'central_admin'}</option>
                       </select>
                     </div>
                     <div className="space-y-1">
-                      <label className="block text-xs font-semibold">Assigned Office</label>
+                      <label className="block text-xs font-semibold">
+                        {lang === 'bn' ? 'নির্ধারিত কার্যালয়' : 'Assigned Office'}
+                      </label>
                       <select
                         disabled={roleSelectInput !== 'office_staff'}
                         value={roleOfficeInput}
@@ -3390,18 +3913,37 @@ export function AdminDashboard() {
                     <table className="w-full text-left text-sm">
                       <thead>
                         <tr className="border-b border-emerald-900/10 text-xs text-[#263B30]/65">
-                          <th className="py-2.5 pr-4 font-semibold">Name</th>
+                          <th className="py-2.5 pr-4 font-semibold">
+                            {lang === 'bn' ? 'নাম ও ইমেইল' : 'Name & Email'}
+                          </th>
                           <th className="py-2.5 pr-4 font-semibold">UID</th>
-                          <th className="py-2.5 pr-4 font-semibold">Region</th>
-                          <th className="py-2.5 font-semibold text-right">Assigned Role</th>
+                          <th className="py-2.5 pr-4 font-semibold">
+                            {lang === 'bn' ? 'অঞ্চল' : 'Region'}
+                          </th>
+                          <th className="py-2.5 pr-4 font-semibold">
+                            {lang === 'bn' ? 'নির্ধারিত রোল' : 'Assigned Role'}
+                          </th>
+                          <th className="py-2.5 font-semibold text-right">
+                            {lang === 'bn' ? 'দ্রুত পদক্ষেপ' : 'Quick Action'}
+                          </th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-emerald-900/10">
                         {usersList.map((u) => {
                           const assigned = rolesMap[u.uid];
+                          const isCentralAdmin =
+                            assigned?.role === 'central_admin' ||
+                            u.email?.toLowerCase() === 'safix532@gmail.com';
                           return (
                             <tr key={u.uid}>
-                              <td className="py-3 pr-4 font-medium">{u.displayName}</td>
+                              <td className="py-3 pr-4">
+                                <div className="font-medium text-[#263B30]">{u.displayName}</div>
+                                {u.email && (
+                                  <div className="text-xs font-mono text-[#263B30]/65">
+                                    {u.email}
+                                  </div>
+                                )}
+                              </td>
                               <td className="py-3 pr-4 font-mono text-xs text-[#263B30]/70">
                                 <button
                                   type="button"
@@ -3412,8 +3954,31 @@ export function AdminDashboard() {
                                 </button>
                               </td>
                               <td className="py-3 pr-4 text-xs">{u.division} / {u.district}</td>
-                              <td className="py-3 text-right font-mono text-xs font-semibold text-[#16834A]">
-                                {assigned ? `${assigned.role}${assigned.officeId ? ` (${assigned.officeId})` : ''}` : 'citizen'}
+                              <td className="py-3 pr-4 font-mono text-xs font-semibold text-[#16834A]">
+                                {isCentralAdmin
+                                  ? 'central_admin'
+                                  : assigned
+                                    ? `${assigned.role}${assigned.officeId ? ` (${assigned.officeId})` : ''}`
+                                    : 'citizen'}
+                              </td>
+                              <td className="py-3 text-right">
+                                {!isCentralAdmin ? (
+                                  <button
+                                    type="button"
+                                    disabled={saving}
+                                    onClick={() =>
+                                      handleQuickMakeAdmin(u.uid, u.email || u.displayName)
+                                    }
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 disabled:opacity-50"
+                                  >
+                                    <UserPlus className="w-3.5 h-3.5" />
+                                    <span>{lang === 'bn' ? 'অ্যাডমিন বানান' : 'Make Admin'}</span>
+                                  </button>
+                                ) : (
+                                  <span className="text-[11px] font-semibold text-[#16834A]">
+                                    {lang === 'bn' ? 'সক্রিয় অ্যাডমিন' : 'Admin'}
+                                  </span>
+                                )}
                               </td>
                             </tr>
                           );
@@ -3453,14 +4018,32 @@ export function AdminDashboard() {
 
             <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
               {[
-                { label: 'Total Applications', val: applications.length },
-                { label: 'Approved', val: applications.filter((a) => a.status === 'approved').length },
-                { label: 'Resolved Complaints', val: complaints.filter((c) => c.status === 'resolved').length },
-                { label: 'Verified Documents', val: documents.filter((d) => d.verifiedStatus === 'verified').length },
+                {
+                  labelBn: 'মোট আবেদন',
+                  labelEn: 'Total Applications',
+                  val: applications.length,
+                },
+                {
+                  labelBn: 'অনুমোদিত আবেদন',
+                  labelEn: 'Approved',
+                  val: applications.filter((a) => a.status === 'approved').length,
+                },
+                {
+                  labelBn: 'নিষ্পত্তিকৃত অভিযোগ',
+                  labelEn: 'Resolved Complaints',
+                  val: complaints.filter((c) => c.status === 'resolved').length,
+                },
+                {
+                  labelBn: 'যাচাইকৃত নথিপত্র',
+                  labelEn: 'Verified Documents',
+                  val: documents.filter((d) => d.verifiedStatus === 'verified').length,
+                },
               ].map((card) => (
-                <div key={card.label} className="bg-[#EAF5EE]/60 border border-emerald-900/10 rounded-xl p-4">
+                <div key={card.labelEn} className="bg-[#EAF5EE]/60 border border-emerald-900/10 rounded-xl p-4">
                   <div className="text-2xl font-bold text-[#16834A] tabular-nums">{card.val}</div>
-                  <div className="text-xs font-semibold text-[#263B30] mt-1">{card.label}</div>
+                  <div className="text-xs font-semibold text-[#263B30] mt-1">
+                    {lang === 'bn' ? card.labelBn : card.labelEn}
+                  </div>
                 </div>
               ))}
             </div>
