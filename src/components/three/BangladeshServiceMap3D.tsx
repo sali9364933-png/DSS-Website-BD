@@ -300,15 +300,14 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
 
       const controls = new OrbitControls(camera, canvas);
       controls.target.copy(defaultTarget);
-      controls.enableDamping = !isSoftwareGl;
-      controls.dampingFactor = 0.06;
+      controls.enabled = false;
+      controls.enableRotate = false;
+      controls.enableZoom = false;
       controls.enablePan = false;
-      controls.minDistance = 4.5;
-      controls.maxDistance = 12.2;
-      controls.minPolarAngle = 0.26;
-      controls.maxPolarAngle = 1.24;
+      controls.enableDamping = false;
       controls.autoRotate = false;
       controls.update();
+      canvas.style.touchAction = 'pan-y';
 
       // Three-point studio lighting rig
       const hemiLight = new THREE.HemisphereLight(0xf4fbf7, 0x244c37, 1.05);
@@ -807,7 +806,7 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
         updatePointerNdc(e.clientX, e.clientY);
         raycaster.setFromCamera(pointerNdc, camera);
         const hits = raycaster.intersectObjects(hitTargets, false);
-        canvas.style.cursor = hits.length > 0 ? 'pointer' : 'grab';
+        canvas.style.cursor = hits.length > 0 ? 'pointer' : 'default';
       };
 
       canvas.addEventListener('pointerdown', onPointerDown);
@@ -1094,8 +1093,8 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
           </p>
           <p className="text-xs text-[#263B30]/75 mt-0.5 leading-snug">
             {lang === 'bn'
-              ? 'মানচিত্র ঘুরিয়ে দেখুন বা যেকোনো অঞ্চলে ক্লিক করুন'
-              : 'Drag to orbit or select a regional hub'}
+              ? 'বিস্তারিত দেখতে যেকোনো অঞ্চলে ক্লিক করুন'
+              : 'Select any regional hub on the map or below'}
           </p>
         </div>
 
@@ -1153,7 +1152,7 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
             </div>
 
             {/* Interactive Corner / Division Tabs */}
-            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 lg:justify-between">
               {BANGLADESH_SERVICE_NODES.map((node) => {
                 const selected = node.id === selectedNodeId;
                 const shortLabelBn = node.isHub
@@ -1167,7 +1166,7 @@ export function BangladeshServiceMap3D({ lang }: BangladeshServiceMap3DProps) {
                     key={node.id}
                     type="button"
                     onClick={() => handleSelectNode(node.id)}
-                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
+                    className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold whitespace-nowrap shrink-0 transition-colors ${
                       selected
                         ? 'bg-[#16834A] text-white'
                         : 'bg-[#EAF5EE] text-[#263B30] hover:bg-emerald-100'

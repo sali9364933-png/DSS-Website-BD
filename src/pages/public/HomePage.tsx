@@ -146,13 +146,13 @@ export function HomePage() {
     <div className="space-y-0">
       {/* Section 1: Hero Banner (2-column stretch with 4-col KPI strip below) */}
       <section className="bg-white border-b border-emerald-900/10">
-        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-12 lg:py-16">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 lg:py-12">
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-12 items-stretch">
-            <div className="lg:col-span-6 flex flex-col justify-center space-y-6">
+            <div className="lg:col-span-6 flex flex-col justify-center space-y-5">
               <p className="text-xs font-semibold text-[#16834A] tracking-wide">
                 {t.hero.eyebrow}
               </p>
-              <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold text-[#263B30] leading-[1.2] tracking-tight">
+              <h1 className="text-3xl sm:text-4xl lg:text-[2.75rem] font-bold text-[#263B30] leading-[1.2] tracking-tight text-balance">
                 {t.hero.title}
               </h1>
               <p className="text-base text-[#263B30]/80 leading-relaxed max-w-xl">
@@ -179,9 +179,9 @@ export function HomePage() {
             <div className="lg:col-span-6">
               <Suspense
                 fallback={
-                  <div className="w-full h-[380px] sm:h-[420px] lg:h-[460px] rounded-2xl border border-emerald-900/10 bg-[#0d1f16]/95 flex flex-col items-center justify-center gap-2 text-center px-6">
-                    <div className="w-8 h-8 rounded-full border-2 border-emerald-400/30 border-t-emerald-400 animate-spin" />
-                    <span className="text-xs font-medium text-emerald-100/80">
+                  <div className="w-full h-[380px] sm:h-[420px] lg:h-[450px] rounded-2xl border border-emerald-900/15 bg-[#EAF5EE] flex flex-col items-center justify-center gap-2.5 text-center px-6">
+                    <div className="w-8 h-8 rounded-full border-2 border-[#16834A]/25 border-t-[#16834A] animate-spin" />
+                    <span className="text-xs font-medium text-[#263B30]/80">
                       {lang === 'bn'
                         ? 'বাংলাদেশ ডিজিটাল সেবা নেটওয়ার্ক মানচিত্র লোড হচ্ছে...'
                         : 'Loading Bangladesh Digital Service Map...'}
@@ -194,22 +194,24 @@ export function HomePage() {
             </div>
           </div>
 
-          {/* Full-width 4-Column Proposal KPI Strip */}
-          <div className="mt-10 pt-8 border-t border-emerald-900/10">
-            <p className="text-xs text-[#263B30]/60 mb-4">{t.metrics.disclaimerNote}</p>
+          {/* Full-width 4-Column KPI Strip */}
+          <div className="mt-8 pt-6 border-t border-emerald-900/10">
+            <p className="text-xs text-[#263B30]/60 mb-3.5">{t.metrics.disclaimerNote}</p>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               {t.metrics.items.map((item) => (
                 <div
                   key={item.label}
-                  className="bg-[#EAF5EE]/65 border border-emerald-900/10 rounded-xl p-5"
+                  className="h-full bg-[#EAF5EE]/65 border border-emerald-900/10 rounded-xl p-5 flex flex-col justify-between"
                 >
-                  <div className="text-2xl font-bold text-[#16834A] tabular-nums mb-1">
-                    {item.value}
+                  <div>
+                    <div className="text-2xl font-bold text-[#16834A] tabular-nums mb-1">
+                      {item.value}
+                    </div>
+                    <div className="text-sm font-semibold text-[#263B30]">
+                      {item.label}
+                    </div>
                   </div>
-                  <div className="text-sm font-semibold text-[#263B30]">
-                    {item.label}
-                  </div>
-                  <div className="text-xs text-[#263B30]/70 mt-1">
+                  <div className="text-xs text-[#263B30]/70 mt-1.5">
                     {item.context}
                   </div>
                 </div>

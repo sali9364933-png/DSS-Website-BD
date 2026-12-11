@@ -35,7 +35,7 @@ export function LeadershipSection({ embedded = false }: LeadershipSectionProps) 
         </p>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5 items-stretch">
         {officials.map((leader) => {
           const name = lang === 'bn' ? leader.nameBn : leader.nameEn;
           const role = lang === 'bn' ? leader.roleBn : leader.roleEn;
@@ -44,9 +44,9 @@ export function LeadershipSection({ embedded = false }: LeadershipSectionProps) 
           return (
             <article
               key={leader.id}
-              className="bg-white border border-emerald-900/10 rounded-2xl overflow-hidden flex flex-col hover:border-[#16834A]/40 transition-colors"
+              className="h-full bg-white border border-emerald-900/10 rounded-2xl overflow-hidden flex flex-col hover:border-[#16834A]/40 hover:shadow-sm transition-all duration-200"
             >
-              <div className="aspect-[4/4.3] w-full bg-[#F7FAF8] border-b border-emerald-900/10 overflow-hidden flex items-center justify-center">
+              <div className="aspect-[4/4.2] w-full bg-[#EAF5EE]/50 border-b border-emerald-900/10 overflow-hidden flex items-center justify-center">
                 {leader.image ? (
                   <SafeImage
                     src={leader.image}
@@ -60,15 +60,17 @@ export function LeadershipSection({ embedded = false }: LeadershipSectionProps) 
                 )}
               </div>
 
-              <div className="p-5 flex-1 flex flex-col space-y-2.5">
-                <p className="text-xs font-semibold text-[#16834A] leading-snug">
-                  {role}
-                </p>
-                <h3 className="text-base font-bold text-[#263B30] leading-snug">
-                  {name}
-                </h3>
+              <div className="p-5 flex-1 flex flex-col justify-between gap-3">
+                <div className="space-y-1.5">
+                  <p className="text-xs font-semibold text-[#16834A] leading-snug">
+                    {role}
+                  </p>
+                  <h3 className="text-base font-bold text-[#263B30] leading-snug text-balance">
+                    {name}
+                  </h3>
+                </div>
                 {bio && (
-                  <p className="text-xs text-[#263B30]/75 leading-relaxed pt-2 border-t border-emerald-900/10">
+                  <p className="text-xs text-[#263B30]/75 leading-relaxed pt-2.5 border-t border-emerald-900/10">
                     {bio}
                   </p>
                 )}
