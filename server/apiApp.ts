@@ -39,6 +39,11 @@ const BOOTSTRAPPED_ADMIN_EMAIL = 'safix532@gmail.com';
 const FIREBASE_CERTS_URL =
   'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
 
+function isProtectedAdminUsername(username: string): boolean {
+  const lower = username.trim().toLowerCase();
+  return lower === 'safix' || lower === BOOTSTRAPPED_ADMIN_EMAIL;
+}
+
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
 const ADMIN_COOKIE_NAME = 'dss_admin_session';
 
@@ -1405,6 +1410,12 @@ export function createApiApp(): Express {
         res.status(400).json({ error: 'Invalid username.' });
         return;
       }
+      if (isProtectedAdminUsername(targetUsername)) {
+        res.status(403).json({
+          error: 'Protected primary admin "safix" cannot be removed.',
+        });
+        return;
+      }
 
       const stored = readAdminStore();
       const envActive = isEnvConfigured() && !stored?.disableEnvBootstrap;
@@ -1502,6 +1513,15 @@ export function createApiApp(): Express {
 
       const stored = readAdminStore();
       const actorUsername = req.adminAuth?.username || '';
+      if (
+        isProtectedAdminUsername(actorUsername) &&
+        !isProtectedAdminUsername(newUsername)
+      ) {
+        res.status(403).json({
+          error: 'Protected primary admin "safix" cannot be removed.',
+        });
+        return;
+      }
       const matchedActorAccount = stored?.accounts.find(
         (acc) => acc.username.toLowerCase() === actorUsername.toLowerCase()
       );

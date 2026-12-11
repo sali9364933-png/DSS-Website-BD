@@ -91,6 +91,9 @@ function localizeAdminAuthError(message: string, lang: Language): string {
   if (lower.includes('cannot remove the last remaining admin')) {
     return 'সর্বশেষ সক্রিয় অ্যাডমিন অ্যাকাউন্টটি মুছে ফেলা যাবে না।';
   }
+  if (lower.includes('protected primary admin')) {
+    return 'মূল অ্যাডমিন "safix" সুরক্ষিত—এটি কখনোই মুছে ফেলা বা বাদ দেওয়া যাবে না।';
+  }
   if (lower.includes('failed to add admin account')) {
     return 'নতুন অ্যাডমিন অ্যাকাউন্ট যুক্ত করা যায়নি।';
   }

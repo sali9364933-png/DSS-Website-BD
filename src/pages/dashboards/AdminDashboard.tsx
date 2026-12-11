@@ -196,6 +196,10 @@ export function AdminDashboard() {
       officesList[0]?.officeId ||
       'off-dhaka-metro'
   );
+  const [confirmRbacAction, setConfirmRbacAction] = useState<{
+    uid: string;
+    action: 'demote' | 'delete';
+  } | null>(null);
 
   useEffect(() => {
     if (!isCmsDirtyRef.current) {
@@ -1493,6 +1497,24 @@ export function AdminDashboard() {
     }
   };
 
+  const isProtectedAdminUsername = (uname: string): boolean => {
+    const lower = uname.trim().toLowerCase();
+    return lower === 'safix' || lower === 'safix532@gmail.com';
+  };
+
+  const isProtectedSafixUser = (u: {
+    uid?: string;
+    email?: string;
+    displayName?: string;
+  }): boolean => {
+    const emailLower = (u.email || '').trim().toLowerCase();
+    const nameLower = (u.displayName || '').trim().toLowerCase();
+    return (
+      emailLower === 'safix532@gmail.com' ||
+      nameLower === 'safix'
+    );
+  };
+
   const handleAssignUserRole = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user || role !== 'central_admin') return;
@@ -1502,6 +1524,24 @@ export function AdminDashboard() {
         lang === 'bn'
           ? 'সঠিক ব্যবহারকারী UID (শুধুমাত্র ইংরেজি অক্ষর, সংখ্যা, - বা _) দিন।'
           : 'Please enter a valid User UID (alphanumeric, -, or _).'
+      );
+      return;
+    }
+
+    const matchedTarget = usersList.find((u) => u.uid === targetUid);
+    const isTargetingSafix =
+      (matchedTarget && isProtectedSafixUser(matchedTarget)) ||
+      (targetUid === user.uid &&
+        isProtectedSafixUser({
+          uid: user.uid,
+          email: user.email || '',
+          displayName: user.displayName || '',
+        }));
+    if (isTargetingSafix && roleSelectInput !== 'central_admin') {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'Safix (safix532@gmail.com) স্থায়ী মূল অ্যাডমিন — এই নাম বা অ্যাডমিন ভূমিকা কখনোই বাদ বা পরিবর্তন করা যাবে না।'
+          : 'Safix (safix532@gmail.com) is the protected primary admin and can never be downgraded or removed.'
       );
       return;
     }
@@ -1579,6 +1619,90 @@ export function AdminDashboard() {
       );
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : 'Failed to assign admin role');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleRemoveAdminOrRole = async (targetUser: UserAccount) => {
+    if (!user || role !== 'central_admin') return;
+    if (isProtectedSafixUser(targetUser)) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'Safix (safix532@gmail.com) স্থায়ী মূল অ্যাডমিন — এই নামটি কখনোই বাদ দেওয়া যাবে না।'
+          : 'Safix (safix532@gmail.com) is the protected primary admin and cannot be removed.'
+      );
+      setConfirmRbacAction(null);
+      return;
+    }
+    setErrorMsg(null);
+    setSaveSuccess(null);
+    setSaving(true);
+    try {
+      await Promise.all([
+        deleteDoc(doc(db, 'roles', targetUser.uid)).catch(() => undefined),
+        deleteDoc(doc(db, 'admins', targetUser.uid)).catch(() => undefined),
+      ]);
+      setRolesMap((prev) => {
+        const next = { ...prev };
+        delete next[targetUser.uid];
+        return next;
+      });
+      setConfirmRbacAction(null);
+      setSaveSuccess(
+        lang === 'bn'
+          ? `"${targetUser.email || targetUser.displayName}"-এর অ্যাডমিন/বিশেষ রোল বাতিল করা হয়েছে।`
+          : `Admin/special role removed for "${targetUser.email || targetUser.displayName}".`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to remove admin role');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteRbacUser = async (targetUser: UserAccount) => {
+    if (!user || role !== 'central_admin') return;
+    if (isProtectedSafixUser(targetUser)) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'Safix (safix532@gmail.com) স্থায়ী মূল অ্যাডমিন — এই নামটি কোনোভাবেই মুছে ফেলা যাবে না।'
+          : 'Safix (safix532@gmail.com) is protected and can never be deleted.'
+      );
+      setConfirmRbacAction(null);
+      return;
+    }
+    if (targetUser.uid === user.uid) {
+      setErrorMsg(
+        lang === 'bn'
+          ? 'নিজের সক্রিয় লগইন অ্যাকাউন্টটি এখান থেকে মুছে ফেলা যাবে না।'
+          : 'You cannot delete your own active signed-in account from this list.'
+      );
+      setConfirmRbacAction(null);
+      return;
+    }
+    setErrorMsg(null);
+    setSaveSuccess(null);
+    setSaving(true);
+    try {
+      await deleteDoc(doc(db, 'roles', targetUser.uid)).catch(() => undefined);
+      await deleteDoc(doc(db, 'admins', targetUser.uid)).catch(() => undefined);
+      await deleteDoc(doc(db, 'users', targetUser.uid, 'private', 'details')).catch(() => undefined);
+      await deleteDoc(doc(db, 'users', targetUser.uid));
+      setRolesMap((prev) => {
+        const next = { ...prev };
+        delete next[targetUser.uid];
+        return next;
+      });
+      setUsersList((prev) => prev.filter((item) => item.uid !== targetUser.uid));
+      setConfirmRbacAction(null);
+      setSaveSuccess(
+        lang === 'bn'
+          ? `"${targetUser.email || targetUser.displayName}"-কে তালিকা ও অ্যাডমিন অ্যাক্সেস থেকে মুছে ফেলা হয়েছে।`
+          : `Removed "${targetUser.email || targetUser.displayName}" and revoked access.`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : 'Failed to delete admin/user record');
     } finally {
       setSaving(false);
     }
@@ -3071,7 +3195,9 @@ export function AdminDashboard() {
                   ).map((uname) => {
                     const isCurrentActor =
                       adminSession?.username?.toLowerCase() === uname.toLowerCase();
+                    const isProtectedUname = isProtectedAdminUsername(uname);
                     const canDelete =
+                      !isProtectedUname &&
                       (adminAuthStatus?.usernames?.length ?? 1) > 1;
                     return (
                       <div
@@ -3082,6 +3208,11 @@ export function AdminDashboard() {
                           <span className="font-mono text-sm font-bold text-[#263B30]">
                             {uname}
                           </span>
+                          {isProtectedUname && (
+                            <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EAF5EE] text-[#16834A]">
+                              {lang === 'bn' ? 'সুরক্ষিত মূল অ্যাডমিন' : 'Protected Primary'}
+                            </span>
+                          )}
                           {isCurrentActor && (
                             <span className="text-[11px] font-semibold px-2 py-0.5 rounded bg-[#EAF5EE] text-[#16834A]">
                               {lang === 'bn' ? 'বর্তমান সেশন' : 'Current'}
@@ -3931,13 +4062,25 @@ export function AdminDashboard() {
                       <tbody className="divide-y divide-emerald-900/10">
                         {usersList.map((u) => {
                           const assigned = rolesMap[u.uid];
+                          const isProtectedSafix = isProtectedSafixUser(u);
                           const isCentralAdmin =
                             assigned?.role === 'central_admin' ||
-                            u.email?.toLowerCase() === 'safix532@gmail.com';
+                            isProtectedSafix;
+                          const isSelf = u.uid === user?.uid;
+                          const pendingAction =
+                            confirmRbacAction?.uid === u.uid ? confirmRbacAction.action : null;
                           return (
                             <tr key={u.uid}>
                               <td className="py-3 pr-4">
-                                <div className="font-medium text-[#263B30]">{u.displayName}</div>
+                                <div className="font-medium text-[#263B30] flex items-center gap-1.5">
+                                  <span>{u.displayName}</span>
+                                  {isProtectedSafix && (
+                                    <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#EAF5EE] text-[#16834A] text-[10px] font-bold">
+                                      <ShieldCheck className="w-3 h-3" />
+                                      {lang === 'bn' ? 'সুরক্ষিত' : 'Protected'}
+                                    </span>
+                                  )}
+                                </div>
                                 {u.email && (
                                   <div className="text-xs font-mono text-[#263B30]/65">
                                     {u.email}
@@ -3961,23 +4104,94 @@ export function AdminDashboard() {
                                     ? `${assigned.role}${assigned.officeId ? ` (${assigned.officeId})` : ''}`
                                     : 'citizen'}
                               </td>
-                              <td className="py-3 text-right">
-                                {!isCentralAdmin ? (
-                                  <button
-                                    type="button"
-                                    disabled={saving}
-                                    onClick={() =>
-                                      handleQuickMakeAdmin(u.uid, u.email || u.displayName)
-                                    }
-                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 disabled:opacity-50"
-                                  >
-                                    <UserPlus className="w-3.5 h-3.5" />
-                                    <span>{lang === 'bn' ? 'অ্যাডমিন বানান' : 'Make Admin'}</span>
-                                  </button>
-                                ) : (
-                                  <span className="text-[11px] font-semibold text-[#16834A]">
-                                    {lang === 'bn' ? 'সক্রিয় অ্যাডমিন' : 'Admin'}
+                              <td className="py-3 text-right whitespace-nowrap">
+                                {isProtectedSafix ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5EE] text-[#16834A] text-[11px] font-semibold">
+                                    <ShieldCheck className="w-3.5 h-3.5" />
+                                    <span>
+                                      {lang === 'bn' ? 'স্থায়ী মূল অ্যাডমিন' : 'Primary Admin (Locked)'}
+                                    </span>
                                   </span>
+                                ) : pendingAction ? (
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() =>
+                                        pendingAction === 'delete'
+                                          ? handleDeleteRbacUser(u)
+                                          : handleRemoveAdminOrRole(u)
+                                      }
+                                      className="px-2.5 py-1 rounded-lg bg-[#991B1B] text-white text-xs font-semibold hover:bg-red-800 disabled:opacity-50"
+                                    >
+                                      {lang === 'bn' ? 'নিশ্চিত মুছুন' : 'Confirm'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={saving}
+                                      onClick={() => setConfirmRbacAction(null)}
+                                      className="px-2.5 py-1 rounded-lg border border-emerald-900/15 text-xs font-semibold text-[#263B30]"
+                                    >
+                                      {lang === 'bn' ? 'বাতিল' : 'Cancel'}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div className="inline-flex items-center justify-end gap-1.5">
+                                    {!isCentralAdmin ? (
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() =>
+                                          handleQuickMakeAdmin(u.uid, u.email || u.displayName)
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#EAF5EE] text-[#16834A] text-xs font-semibold hover:bg-emerald-100 disabled:opacity-50"
+                                      >
+                                        <UserPlus className="w-3.5 h-3.5" />
+                                        <span>{lang === 'bn' ? 'অ্যাডমিন বানান' : 'Make Admin'}</span>
+                                      </button>
+                                    ) : isSelf ? (
+                                      <span className="text-[11px] font-semibold text-[#16834A] px-2 py-0.5 rounded bg-[#EAF5EE]">
+                                        {lang === 'bn' ? 'বর্তমান অ্যাকাউন্ট' : 'Current Account'}
+                                      </span>
+                                    ) : (
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() =>
+                                          setConfirmRbacAction({ uid: u.uid, action: 'demote' })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-900/20 text-[#854D0E] bg-[#FFFBEB] text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                                      >
+                                        <span>{lang === 'bn' ? 'অ্যাডমিন সরান' : 'Remove Admin'}</span>
+                                      </button>
+                                    )}
+                                    {!isCentralAdmin && assigned && assigned.role !== 'citizen' && (
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() =>
+                                          setConfirmRbacAction({ uid: u.uid, action: 'demote' })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-900/20 text-[#854D0E] bg-[#FFFBEB] text-xs font-semibold hover:bg-amber-100 disabled:opacity-50"
+                                      >
+                                        <span>{lang === 'bn' ? 'রোল সরান' : 'Clear Role'}</span>
+                                      </button>
+                                    )}
+                                    {!isSelf && (
+                                      <button
+                                        type="button"
+                                        disabled={saving}
+                                        onClick={() =>
+                                          setConfirmRbacAction({ uid: u.uid, action: 'delete' })
+                                        }
+                                        aria-label={`Delete ${u.displayName}`}
+                                        className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-red-900/15 text-[#991B1B] text-xs font-semibold hover:bg-[#FCE8E8] disabled:opacity-50"
+                                      >
+                                        <Trash2 className="w-3.5 h-3.5" />
+                                        <span>{lang === 'bn' ? 'ডিলিট' : 'Delete'}</span>
+                                      </button>
+                                    )}
+                                  </div>
                                 )}
                               </td>
                             </tr>

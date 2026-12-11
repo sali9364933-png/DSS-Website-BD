@@ -150,4 +150,11 @@ export const DIRTY_DOZEN_CASES: DirtyDozenCase[] = [
     operation: 'create',
     expected: 'PERMISSION_DENIED',
   },
+  {
+    id: 'DD-13',
+    description: 'Deleting or downgrading protected primary admin Safix',
+    collectionPath: '/roles/safix_primary_uid',
+    operation: 'delete',
+    expected: 'PERMISSION_DENIED',
+  },
 ];

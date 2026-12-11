@@ -55,6 +55,16 @@ service cloud.firestore {
       );
     }
 
+    function isProtectedSafixUser(userId) {
+      return (
+        exists(/databases/$(database)/documents/users/$(userId)/private/details) &&
+        get(/databases/$(database)/documents/users/$(userId)/private/details).data.email == 'safix532@gmail.com'
+      ) || (
+        exists(/databases/$(database)/documents/users/$(userId)) &&
+        get(/databases/$(database)/documents/users/$(userId)).data.displayName.lower() == 'safix'
+      );
+    }
+
     function isOfficeStaff() {
       return isVerified() && hasRoleDoc() && getRoleData().role == 'office_staff';
     }
@@ -326,7 +336,7 @@ service cloud.firestore {
           isAdmin() ||
           (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'preferredLang', 'division', 'district', 'updatedAt']))
         );
-      allow delete: if isAdmin() && isValidId(userId);
+      allow delete: if isAdmin() && isValidId(userId) && !isProtectedSafixUser(userId);
 
       match /private/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && (isOwner(userId) || isAdmin());
@@ -343,7 +353,7 @@ service cloud.firestore {
             isAdmin() ||
             (isOwner(userId) && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'phone', 'demoNidRef', 'address', 'updatedAt']))
           );
-        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId);
+        allow delete: if isAdmin() && isValidId(userId) && isValidId(docId) && !isProtectedSafixUser(userId);
       }
     }
 
@@ -352,19 +362,22 @@ service cloud.firestore {
       allow list: if isAdmin();
       allow create: if isAdmin() && isValidId(userId)
         && isValidRoleAssignment(incoming(), userId)
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (!isProtectedSafixUser(userId) || incoming().role == 'central_admin');
       allow update: if isAdmin() && isValidId(userId)
         && isValidRoleAssignment(incoming(), userId)
         && incoming().uid == existing().uid
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officeId', 'assignedBy', 'updatedAt']);
-      allow delete: if isAdmin() && isValidId(userId);
+        && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'officeId', 'assignedBy', 'updatedAt'])
+        && (!isProtectedSafixUser(userId) || incoming().role == 'central_admin');
+      allow delete: if isAdmin() && isValidId(userId) && !isProtectedSafixUser(userId);
     }
 
     match /admins/{userId} {
       allow get: if isValidId(userId) && (isOwner(userId) || isAdmin());
       allow list: if isAdmin();
-      allow create, update, delete: if isAdmin() && isValidId(userId);
+      allow create, update: if isAdmin() && isValidId(userId);
+      allow delete: if isAdmin() && isValidId(userId) && !isProtectedSafixUser(userId);
     }
 
     match /offices/{officeId} {
